@@ -1,12 +1,25 @@
-# Fruitsim · 果实光学与光谱建模实验台
+# Fruitsim · 果实光学与机器学习可视化
 
-[**在线体验**](https://rubbishbro.github.io/Optical-Fruit-Simulation/) · [**进入 ML 课堂**](https://rubbishbro.github.io/Optical-Fruit-Simulation/#lab) · [**下载离线版 HTML**](https://github.com/rubbishbro/Optical-Fruit-Simulation/releases/latest/download/Fruitsim-Studio.html) · [**下载部署包 ZIP**](https://github.com/rubbishbro/Optical-Fruit-Simulation/releases/latest/download/Fruitsim-Studio.zip) · [版本说明与校验文件](https://github.com/rubbishbro/Optical-Fruit-Simulation/releases/latest) · [实验手册](apps/fruitsim_studio/README.md) · [CLI reference](docs/cli.md)
+[**在线体验**](https://rubbishbro.github.io/Optical-Fruit-Simulation/) · [**直接盲选模型**](https://rubbishbro.github.io/Optical-Fruit-Simulation/#lab/compare) · [离线下载](https://github.com/rubbishbro/Optical-Fruit-Simulation/releases/latest) · [实验手册](apps/fruitsim_studio/README.md) · [English](README.en.md)
 
-**我们做 Fruitsim 的初衷，是让学生在课堂上看懂机器学习（ML）每一步是怎么算出来的。** 以一条光谱为例，老师可以暂停动画，把某个波长的读数代入公式。学生可以移动探针，观察这个读数如何影响主成分得分、波长筛选和最终预测。
+[![CI](https://github.com/rubbishbro/Optical-Fruit-Simulation/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/rubbishbro/Optical-Fruit-Simulation/actions/workflows/ci.yml)
+[![Live demo](https://github.com/rubbishbro/Optical-Fruit-Simulation/actions/workflows/pages.yml/badge.svg?branch=main)](https://rubbishbro.github.io/Optical-Fruit-Simulation/)
+[![Release](https://img.shields.io/github/v/release/rubbishbro/Optical-Fruit-Simulation?color=08775d)](https://github.com/rubbishbro/Optical-Fruit-Simulation/releases/latest)
+[![MIT](https://img.shields.io/badge/license-MIT-526972)](LICENSE)
 
-[从算法教学开始](https://rubbishbro.github.io/Optical-Fruit-Simulation/#lab)，用同一批样本比较八条建模流程，先选模型，再揭示留出集结果。想弄清输入信号从哪里来，可以[追踪一个被探测器接收的光子](https://rubbishbro.github.io/Optical-Fruit-Simulation/#photon)，看看它经过了哪些组织、还剩多少权重。
+我们做 Fruitsim，是想让学生在课堂上**看懂机器学习每一步是怎么算出来的**。老师可以暂停动画，把一个波长的读数代入公式。学生可以跟着同一条光谱，观察预处理、波长筛选和回归预测的全过程。
 
-![Fruitsim 装置预览，展示苹果、环形灯具、中央探测器和两种光环半径的探测光谱](docs/images/studio.png)
+[![17 秒课堂演示，依次展示装置、光子轨迹、SNV、CARS、PCA 和四折误差对比。点击打开实验台。](docs/images/classroom.gif)](https://rubbishbro.github.io/Optical-Fruit-Simulation/)
+
+### 第一次来，试试这三个问题
+
+| 课堂问题 | 打开实验 | 试一试 |
+| --- | --- | --- |
+| 哪些光进入了探测器？ | [追踪光子](https://rubbishbro.github.io/Optical-Fruit-Simulation/#photon) | 拖动事件进度，再点「同步查看二维投影」 |
+| 删除波长后，误差一定会降低吗？ | [CARS 波长筛选](https://rubbishbro.github.io/Optical-Fruit-Simulation/#lab/cars) | 对照六轮筛选中的波长数和交叉验证误差 |
+| 平均更准，是否每一批都更准？ | [八条流程盲选](https://rubbishbro.github.io/Optical-Fruit-Simulation/#lab/compare) | 先看校准集逐折差值，锁定流程后再看留出结果 |
+
+**分享给学生**　切换到目标课程，复制浏览器地址即可。链接只定位课程，学生会从自己的初始状态开始，盲选答案和教师的操作进度都不会随链接传递。
 
 > **数据说明**　Blender 模型用于展示装置。内置光学实验由 C++ 蒙特卡洛内核在果皮、果肉双层球上计算。机器学习课程另用带合成标签的光谱数据。两组数据相互独立，不能用来判断真实苹果的可溶性固形物含量（SSC）。
 
@@ -19,6 +32,8 @@
 | 读取实验记录、对比样例 | ZIP、Python 3.11+ | 完整解压，启动下方的本地只读服务，无需安装 Python 第三方库 |
 | 部署到静态网站 | ZIP 内的 `static/index.html` | 只上传此文件即可体验内置课程。读取外部实验需要本地 Run 服务 |
 | 改变物理参数、重新训练 | [项目源码](https://github.com/rubbishbro/Optical-Fruit-Simulation) | 按下方源码说明构建需要的模块 |
+
+[下载单文件 HTML](https://github.com/rubbishbro/Optical-Fruit-Simulation/releases/latest/download/Fruitsim-Studio.html) · [下载部署包 ZIP](https://github.com/rubbishbro/Optical-Fruit-Simulation/releases/latest/download/Fruitsim-Studio.zip) · [SHA-256 校验文件](https://github.com/rubbishbro/Optical-Fruit-Simulation/releases/latest/download/SHA256SUMS.txt)
 
 ### 启动本地实验台
 
@@ -34,7 +49,14 @@
 
 ## 实验一 · 一条轨迹如何影响探测光谱？
 
-打开离线版的「光子轨迹」，选择 **5 mm、500 nm、光子 #114**。把进度拖到事件 15，此时光子刚进入果肉，径向深度为 1 mm。点击「同步查看二维投影」，对照入射、散射和出射事件。回到三维视图后，可以接着播放。
+<details>
+<summary>查看环形光源和中央探测器的装置图</summary>
+
+![苹果、环形灯具、中央探测器与两种光环半径的光谱](docs/images/studio.png)
+
+</details>
+
+打开[光子轨迹](https://rubbishbro.github.io/Optical-Fruit-Simulation/#photon)，选择 **5 mm、500 nm、光子 #114**。把进度拖到事件 15，此时光子刚进入果肉，径向深度为 1 mm。点击「同步查看二维投影」，对照入射、散射和出射事件。回到三维视图后，可以接着播放。
 
 | 单个光子的事件与权重 | 多条接收轨迹的空间分布 |
 | --- | --- |
@@ -55,14 +77,14 @@ $$
 
 「算法教学」沿着六个阶段组织了 **13 节交互课程**。固定案例包含 120 个样本、51 个波长。前四批共 80 个样本用于校准，最后两批共 40 个样本留作评估。
 
-| 阶段 | 可操作的内容 |
+| 阶段 | 点击直达课程 |
 | --- | --- |
-| 信号来源 | 从接收条件和出射权重推导探测反射率 |
-| 数据准备 | 查看原始光谱、样本编号和按批次划分的校准集与留出集 |
-| 光谱预处理 | 对比逐波长标准化、SG 局部多项式拟合与逐样本 SNV |
-| 特征工程 | 用 PCA 查看主成分得分，用 CARS 跟踪候选波长和交叉验证误差 |
-| 回归建模 | 分步查看 PLSR、MLR、SVR 和随机森林的预测过程 |
-| 评估与对比 | 对八条流程逐折比较，锁定选择后查看留出误差 |
+| 信号来源 | [传感器的信号来源](https://rubbishbro.github.io/Optical-Fruit-Simulation/#lab/signal) |
+| 数据准备 | [原始光谱与批次划分](https://rubbishbro.github.io/Optical-Fruit-Simulation/#lab/raw) |
+| 光谱预处理 | [按波长标准化](https://rubbishbro.github.io/Optical-Fruit-Simulation/#lab/standard) · [SG 局部多项式拟合](https://rubbishbro.github.io/Optical-Fruit-Simulation/#lab/sg) · [SNV 标准化](https://rubbishbro.github.io/Optical-Fruit-Simulation/#lab/snv) |
+| 特征工程 | [PCA 主成分投影](https://rubbishbro.github.io/Optical-Fruit-Simulation/#lab/pca) · [CARS 波长筛选](https://rubbishbro.github.io/Optical-Fruit-Simulation/#lab/cars) |
+| 回归建模 | [PLSR](https://rubbishbro.github.io/Optical-Fruit-Simulation/#lab/pls) · [多元线性回归](https://rubbishbro.github.io/Optical-Fruit-Simulation/#lab/mlr) · [支持向量回归](https://rubbishbro.github.io/Optical-Fruit-Simulation/#lab/svr) · [随机森林](https://rubbishbro.github.io/Optical-Fruit-Simulation/#lab/rf) |
+| 评估与对比 | [八条流程盲选](https://rubbishbro.github.io/Optical-Fruit-Simulation/#lab/compare) · [预测误差与留出评估](https://rubbishbro.github.io/Optical-Fruit-Simulation/#lab/metrics) |
 
 **先验算一个波长。** 在「特征工程 → PCA 主成分投影」选择样本 `SM-F00001`，把探针移到 840 nm。画面将 SNV 输入 0.7520 减去校准集均值 0.7323，得到 0.0197。继续播放可以看到载荷如何影响这一项对主成分得分的贡献。
 
@@ -95,7 +117,7 @@ python3 serve.py
 
 ### 发布到 GitHub Pages
 
-在仓库的 Settings → Pages 中把 Source 设为 GitHub Actions。[发布工作流](.github/workflows/pages.yml)在 `main` 的实验台源码或工作流变更后自动运行，也可以手动触发。它用 `npm run build -- --static` 构建，测试通过后只发布 `static/index.html`。在线版回放内置数据，隐藏依赖本地服务的「读取 Run」入口。制作带 Run 服务的部署包时请使用普通的 `npm run build`。
+在仓库的 Settings → Pages 中把 Source 设为 GitHub Actions。[发布工作流](.github/workflows/pages.yml)在 `main` 的实验台源码或工作流变更后自动运行，也可以手动触发。它用 `npm run build -- --static` 构建，测试通过后发布 `static/index.html` 和分享封面。在线版回放内置数据，隐藏依赖本地服务的「读取 Run」入口。制作带 Run 服务的部署包时请使用普通的 `npm run build`。
 
 ### 运行 CPU 光学模拟
 
@@ -126,6 +148,10 @@ fruitsim-ml train --config configs/ml_train.json
 ### 制作自己的部署包
 
 构建 Studio 和 CPU CLI 后，在仓库根目录运行 `python3 scripts/package_studio.py`。脚本在临时目录重新模拟三个 Run，校验登记文件，排除本机请求和执行日志，在 `out/release/` 输出 HTML、ZIP 和 `SHA256SUMS.txt`。GitHub 自动生成的 Source code 压缩包只包含源码。
+
+## 参与课堂改进
+
+如果你把 Fruitsim 用在了课上，欢迎[告诉我们学生在哪一步卡住了](https://github.com/rubbishbro/Optical-Fruit-Simulation/issues/new?template=lesson.yml)。也可以[报告程序问题](https://github.com/rubbishbro/Optical-Fruit-Simulation/issues/new?template=bug.yml)，或按[贡献指南](CONTRIBUTING.md)改进公式、动画和测试。觉得有帮助，可以在仓库右上角点 **Star** 收藏。
 
 ## 文档与许可
 

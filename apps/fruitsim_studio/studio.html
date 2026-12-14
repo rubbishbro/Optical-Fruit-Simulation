@@ -1,6 +1,12 @@
 <!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Fruitsim · 果实光学与机器学习教学实验台</title>
 <meta name="description" content="在浏览器里追踪光子，逐步验算光谱预处理和回归模型的公式，比较八条机器学习流程。面向课堂教学的交互式光谱实验台。">
+<meta property="og:type" content="website">
+<meta property="og:title" content="Fruitsim · 果实光学与机器学习可视化">
+<meta property="og:description" content="追踪光子，验算公式，盲选模型。打开浏览器，体验 13 节交互式实验课。">
+<meta property="og:image" content="https://rubbishbro.github.io/Optical-Fruit-Simulation/social-preview.png">
+<meta property="og:image:alt" content="Fruitsim 课堂实验台中的苹果、环形光源与探测器">
+<meta name="twitter:card" content="summary_large_image">
 <link rel="icon" href="data:,">
 <style>@CSS@</style></head>
 <body>
@@ -11,7 +17,9 @@
 <nav aria-label="观察模式">
 <button data-mode="rig">装置预览</button><button data-mode="section">几何剖面</button><button data-mode="photon">光子轨迹</button><button data-mode="density">路径密度</button><i></i><button data-mode="lab">算法教学</button>
 </nav>
-<div class="tools"><span id="status">离线实验</span><button id="openRun" hidden>读取 Run</button><button id="help" title="数据与操作说明" aria-label="数据与操作说明">?</button></div></div></header>
+<div class="tools"><span id="status">离线实验</span><button id="openRun" hidden>读取 Run</button><a class="repo" href="https://github.com/rubbishbro/Optical-Fruit-Simulation" target="_blank" rel="noopener noreferrer" aria-label="GitHub 项目仓库" title="在 GitHub 查看源码或加星">
+<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" aria-hidden="true"><path d="m12 2 3 6.5 7 1-5 5 1.2 7L12 18l-6.2 3.5 1.2-7-5-5 7-1Z"/></svg><span>GitHub</span></a>
+<button id="help" title="数据与操作说明" aria-label="数据与操作说明">?</button></div></div></header>
 <main class="wrap" id="desk">
 <div class="between intro"><div><div class="flex"><h1 id="heading"></h1><span class="chip" id="chip"></span></div><p id="sub"></p></div>
 <div class="flex" id="switch"><button id="draft" hidden>新建草稿</button><button id="loadTraces" hidden>载入接收轨迹</button><small id="traceNote" role="status"></small><span>光环半径</span><div class="pill" id="ringList"></div></div>
@@ -47,7 +55,11 @@
 <p>从本站的只读接口读取单样本物理 Run。先校验配置和仪器表，接收轨迹可单独加载。算法课仍使用独立合成案例。</p>
 <form id="requestRun"><label>Run ID　<input id="runId" required maxlength="96" placeholder="traced-05"></label> <button class="primary">读取实验</button></form>
 <p id="runMessage" role="status"></p><button id="offline">返回内置实验</button></dialog>
-<dialog id="dialog"><div class="between"><h2 id="dhead"></h2><button id="dismiss" aria-label="关闭">✕</button></div><div id="body"></div></dialog>
+<dialog id="dialog"><div class="between"><h2 id="dhead"></h2><button id="dismiss" aria-label="关闭">✕</button></div><div class="project-links">
+<a href="https://github.com/rubbishbro/Optical-Fruit-Simulation" target="_blank" rel="noopener noreferrer">GitHub 源码与 Star ↗</a>
+<a href="https://github.com/rubbishbro/Optical-Fruit-Simulation/releases/latest" target="_blank" rel="noopener noreferrer">离线下载 ↗</a>
+<a href="https://github.com/rubbishbro/Optical-Fruit-Simulation/issues/new/choose" target="_blank" rel="noopener noreferrer">反馈问题 ↗</a>
+</div><div id="body"></div></dialog>
 <script id="source" type="application/json">@DATA@</script>
 <script>@VIEWER@</script>
 <script>@APP@</script>

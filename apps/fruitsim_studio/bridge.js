@@ -1,6 +1,6 @@
 // A physical Run can change independently of the ML lesson and its locked choice.
 window.projection = {
-  open(key, signal, rings) {
+  open(key, signal, rings, lesson) {
     const selection = Probe.resolve(rings, key);
     if (!selection) return false;
     const { ring, bin, ray, index } = selection;
@@ -19,6 +19,9 @@ window.projection = {
       if (signal || 'signal' in progress) progress.signal = time;
       if (signal) selectScene('signal');
     }
+    // Only expose the active lesson. A URL must not bypass the blind comparison.
+    if (catalog.has(lesson)) selectScene(lesson);
+    this.onScene?.(state.scene);
     return true;
   },
   read() {

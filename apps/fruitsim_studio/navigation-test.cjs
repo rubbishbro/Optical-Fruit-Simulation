@@ -11,7 +11,8 @@ const { launchBrowser } = require('./browser-support.cjs'),
       console.log(e.message.slice(0, 160));
       errors.push(e.message);
     });
-    await p.goto('file://' + path.resolve('Fruitsim-Studio.html') + '#lab');
+    const url = require('node:url').pathToFileURL(path.resolve('Fruitsim-Studio.html')).href;
+    await p.goto(url + '#lab/snv');
     const f = p.frameLocator('#lab'),
       el = (s) => f.locator(s),
       click = (s) => el(s).click();
@@ -22,7 +23,13 @@ const { launchBrowser } = require('./browser-support.cjs'),
       await p.mouse.move(0, 0);
       await p.screenshot({ path: n + '.png' });
     };
-    await el(lesson('sg')).waitFor();
+    await el(lesson('snv') + '[aria-pressed=true]').waitFor();
+    assert.equal(
+      await p.locator('.repo').getAttribute('href'),
+      'https://github.com/rubbishbro/Optical-Fruit-Simulation'
+    );
+    await click(lesson('sg'));
+    assert.equal(p.url(), url + '#lab/sg');
     await click(stage(3));
     await click(lesson('pca'));
     await active('pca');
@@ -65,6 +72,9 @@ const { launchBrowser } = require('./browser-support.cjs'),
     await click(stage(5));
     await click(lesson('compare'));
     await active('compare');
+    await p.goto(url + '#lab/metrics');
+    await p.waitForURL(url + '#lab/compare');
+    await active('compare');
     await click('#courses');
     assert(await el(lesson('metrics')).isDisabled());
     assert(await el(stage(4)).isDisabled());
@@ -89,6 +99,9 @@ const { launchBrowser } = require('./browser-support.cjs'),
     assert(!(await el('#coursePanel').isVisible()));
     await p.setViewportSize({ width: 1280, height: 800 });
     await active('metrics');
+    assert.equal(p.url(), url + '#lab/metrics');
+    await p.goto(url + '#lab/unknown');
+    await p.waitForURL(url + '#lab/metrics');
     assert.deepEqual(errors, []);
     console.log(
       'PASS navigation, 6 stages, 13 lessons, keyboard, responsive panel, blind guard, outside click, iframe return'

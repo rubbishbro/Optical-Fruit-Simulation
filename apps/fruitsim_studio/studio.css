@@ -134,6 +134,38 @@ header {
   color: var(--muted);
   font-size: 14px;
 }
+.repo,
+.project-links {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+.repo {
+  color: var(--green);
+  font-weight: bold;
+  text-decoration: none;
+  min-height: 32px;
+}
+.project-links {
+  flex-wrap: wrap;
+  gap: 6px 20px;
+  margin: 12px 0;
+}
+.project-links a,
+.repo:hover {
+  color: var(--green);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+@media (max-width: 1120px) {
+  .repo span {
+    display: none;
+  }
+  .repo {
+    justify-content: center;
+    width: 26px;
+  }
+}
 #status:before {
   content: '';
   display: inline-block;

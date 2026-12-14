@@ -118,6 +118,7 @@ function selectScene(scene) {
   pause();
   progress[state.scene] = state.time;
   state.scene = scene;
+  window.projection?.onScene?.(scene);
   state.time = progress[scene] || 0;
   openCourse();
   draw();

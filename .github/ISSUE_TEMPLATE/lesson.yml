@@ -1,0 +1,28 @@
+name: 课堂反馈 · Lesson feedback
+description: 哪一步让学生疑惑？ Tell us where a lesson became confusing.
+title: "[Lesson] "
+body:
+  - type: markdown
+    attributes:
+      value: |
+        欢迎用中文或英文反馈。请勿附学生姓名、成绩或未公开数据。
+        Please omit student names, grades and private data.
+  - type: input
+    id: lesson
+    attributes:
+      label: 课程链接或名称 · Lesson link or name
+      placeholder: https://rubbishbro.github.io/Optical-Fruit-Simulation/#lab/cars
+    validations:
+      required: true
+  - type: textarea
+    id: observation
+    attributes:
+      label: 哪一步需要改进？ · What needs clarification?
+      description: 指出具体步骤、公式或读数。 Mention the step, formula or reading.
+      placeholder: 第 4 轮筛选时，学生不清楚为什么保留的波长更少，误差反而更大。
+    validations:
+      required: true
+  - type: textarea
+    id: suggestion
+    attributes:
+      label: 有用的示例或建议 · Suggested explanation or example

@@ -1,0 +1,25 @@
+name: 程序问题 · Bug report
+description: 报告显示、计算或操作问题。 Report unexpected behavior or incorrect values.
+title: "[Bug] "
+body:
+  - type: input
+    id: context
+    attributes:
+      label: 页面链接或版本 · URL or version
+      placeholder: "Pages #lab/snv · Chrome · Windows / v0.5.0 ZIP / CLI commit"
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: 复现步骤 · Steps to reproduce
+      description: 请说明所选样本、波长、步骤或运行参数。 Include the selected sample, wavelength, lesson step or command.
+    validations:
+      required: true
+  - type: textarea
+    id: result
+    attributes:
+      label: 预期与实际结果 · Expected and actual results
+      description: 可以附截图或日志片段，请删除个人信息和本机路径。 Redact private data and local paths.
+    validations:
+      required: true

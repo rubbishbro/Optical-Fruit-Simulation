@@ -91,18 +91,27 @@ function update(home = true) {
   spectrum();
 }
 let pending;
-function syncToLab(signal) {
+function showLessonLink(scene) {
+  if (s.mode === 'lab') history.replaceState(null, '', '#lab/' + scene);
+}
+function syncToLab(signal, lesson) {
   const frame = $('lab');
-  pending = [snapshot(db.rings, s, s.index), signal, db.rings];
+  pending = [snapshot(db.rings, s, s.index), signal, db.rings, lesson];
   if (!initLab) {
     initLab = true;
-    frame.onload = () => frame.contentWindow.projection?.open(...pending);
+    frame.onload = () => {
+      const bridge = frame.contentWindow.projection;
+      bridge.onScene = showLessonLink;
+      bridge.open(...pending);
+    };
     frame.srcdoc = LAB_TEMPLATE.replace('@' + 'DATA@', () =>
       JSON.stringify(db).replaceAll('<', '\\u003c')
     );
   } else frame.contentWindow.projection?.open(...pending);
 }
 function tab(key, signal = false) {
+  const lesson = key.startsWith('lab/') ? key.slice(4) : '';
+  if (lesson) key = 'lab';
   if (!modes.includes(key)) key = 'rig';
   pause();
   document.body.classList.remove('full');
@@ -121,7 +130,7 @@ function tab(key, signal = false) {
   history.replaceState(null, '', '#' + key);
 
   if (isLab) {
-    syncToLab(signal);
+    syncToLab(signal, lesson);
     return;
   }
   viewer?.resize();

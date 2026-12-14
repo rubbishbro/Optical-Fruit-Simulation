@@ -6,6 +6,7 @@ on:
     paths:
       - 'apps/fruitsim_studio/**'
       - '.github/workflows/pages.yml'
+      - 'docs/images/social-preview.png'
   workflow_dispatch:
 
 permissions:
@@ -29,10 +30,10 @@ jobs:
       - run: npm ci --no-audit --no-fund
       - run: npm run build -- --static
       - run: npm test
-      - name: Stage only the standalone lesson page
+      - name: Stage the lesson page and its share image
         run: |
           mkdir "$RUNNER_TEMP/site"
-          cp static/index.html "$RUNNER_TEMP/site/index.html"
+          cp static/index.html ../../docs/images/social-preview.png "$RUNNER_TEMP/site/"
       - uses: actions/upload-pages-artifact@v4
         with:
           path: ${{ runner.temp }}/site

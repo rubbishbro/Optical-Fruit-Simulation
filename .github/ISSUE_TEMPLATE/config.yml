@@ -1,0 +1,8 @@
+blank_issues_enabled: true
+contact_links:
+  - name: 在线课堂 · Interactive lab
+    url: https://rubbishbro.github.io/Optical-Fruit-Simulation/#lab
+    about: 打开课程后可以复制地址，分享具体的教学页面。 Open a lesson and copy its URL.
+  - name: 离线下载 · Offline downloads
+    url: https://github.com/rubbishbro/Optical-Fruit-Simulation/releases/latest
+    about: 获取单文件 HTML 或带样例的部署包。 Get the HTML or the ZIP with example Runs.
