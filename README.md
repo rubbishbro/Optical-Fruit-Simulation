@@ -1,8 +1,10 @@
 # Fruitsim · 果实光学与光谱建模实验台
 
-[**下载离线版 HTML**](https://github.com/rubbishbro/Optical-Fruit-Simulation/releases/latest/download/Fruitsim-Studio.html) · [**下载部署包 ZIP**](https://github.com/rubbishbro/Optical-Fruit-Simulation/releases/latest/download/Fruitsim-Studio.zip) · [版本说明与校验文件](https://github.com/rubbishbro/Optical-Fruit-Simulation/releases/latest) · [实验手册](apps/fruitsim_studio/README.md) · [CLI reference](docs/cli.md)
+[**在线体验**](https://rubbishbro.github.io/Optical-Fruit-Simulation/) · [**进入 ML 课堂**](https://rubbishbro.github.io/Optical-Fruit-Simulation/#lab) · [**下载离线版 HTML**](https://github.com/rubbishbro/Optical-Fruit-Simulation/releases/latest/download/Fruitsim-Studio.html) · [**下载部署包 ZIP**](https://github.com/rubbishbro/Optical-Fruit-Simulation/releases/latest/download/Fruitsim-Studio.zip) · [版本说明与校验文件](https://github.com/rubbishbro/Optical-Fruit-Simulation/releases/latest) · [实验手册](apps/fruitsim_studio/README.md) · [CLI reference](docs/cli.md)
 
-环形光源照向苹果时，探测器收到的光经过了哪些组织？换一种光谱预处理方法，模型在不同批次上都能预测得更准吗？Fruitsim 把这两个问题做成可交互的课堂实验。你可以逐个事件追踪光子，也可以暂停算法动画，用当前样本的数值验算公式。
+**我们做 Fruitsim 的初衷，是让学生在课堂上看懂机器学习（ML）每一步是怎么算出来的。** 以一条光谱为例，老师可以暂停动画，把某个波长的读数代入公式。学生可以移动探针，观察这个读数如何影响主成分得分、波长筛选和最终预测。
+
+[从算法教学开始](https://rubbishbro.github.io/Optical-Fruit-Simulation/#lab)，用同一批样本比较八条建模流程，先选模型，再揭示留出集结果。想弄清输入信号从哪里来，可以[追踪一个被探测器接收的光子](https://rubbishbro.github.io/Optical-Fruit-Simulation/#photon)，看看它经过了哪些组织、还剩多少权重。
 
 ![Fruitsim 装置预览，展示苹果、环形灯具、中央探测器和两种光环半径的探测光谱](docs/images/studio.png)
 
@@ -12,9 +14,10 @@
 
 | 使用场景 | 需要什么 | 怎样打开 |
 | --- | --- | --- |
-| 课堂投影、个人自学 | 单文件 HTML、支持 WebGL 2 的浏览器 | 下载后双击，内置模型、光谱、轨迹和课程均可离线使用 |
+| 在线课堂、分享给学生 | [打开在线实验台](https://rubbishbro.github.io/Optical-Fruit-Simulation/) | 无需安装或登录，浏览器直接运行内置实验和 13 节交互课程 |
+| 无网教室、个人自学 | 单文件 HTML、支持 WebGL 2 的浏览器 | 下载后双击，内置模型、光谱、轨迹和课程均可离线使用 |
 | 读取实验记录、对比样例 | ZIP、Python 3.11+ | 完整解压，启动下方的本地只读服务，无需安装 Python 第三方库 |
-| 部署到静态网站 | ZIP 内的 `static/index.html` | 只上传这个文件即可。静态网站保留内置课程，读取外部实验需要 Run 服务 |
+| 部署到静态网站 | ZIP 内的 `static/index.html` | 只上传此文件即可体验内置课程。读取外部实验需要本地 Run 服务 |
 | 改变物理参数、重新训练 | [项目源码](https://github.com/rubbishbro/Optical-Fruit-Simulation) | 按下方源码说明构建需要的模块 |
 
 ### 启动本地实验台
@@ -89,6 +92,10 @@ npm run build
 npm test
 python3 serve.py
 ```
+
+### 发布到 GitHub Pages
+
+在仓库的 Settings → Pages 中把 Source 设为 GitHub Actions。[发布工作流](.github/workflows/pages.yml)在 `main` 的实验台源码或工作流变更后自动运行，也可以手动触发。它用 `npm run build -- --static` 构建，测试通过后只发布 `static/index.html`。在线版回放内置数据，隐藏依赖本地服务的「读取 Run」入口。制作带 Run 服务的部署包时请使用普通的 `npm run build`。
 
 ### 运行 CPU 光学模拟
 

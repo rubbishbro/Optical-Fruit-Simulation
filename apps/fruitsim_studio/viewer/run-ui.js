@@ -2,6 +2,10 @@ import { attachDraft } from './draft.js';
 import { openRun, latest } from './runs.mjs';
 import { $, tell } from './ui.js';
 export function attachRuns(model, replace, pause) {
+  if (!RUN_API_ENABLED) {
+    tell('status', '在线演示');
+    return;
+  }
   if (!/^https?:$/.test(location.protocol)) return;
   attachDraft(model, pause);
   const offline = model.db.rings,

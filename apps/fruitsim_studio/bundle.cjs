@@ -41,7 +41,10 @@ const app = esbuild.buildSync({
   bundle: true,
   format: 'iife',
   write: false,
-  define: { LAB_TEMPLATE: JSON.stringify(template) },
+  define: {
+    LAB_TEMPLATE: JSON.stringify(template),
+    RUN_API_ENABLED: JSON.stringify(!process.argv.includes('--static')),
+  },
 }).outputFiles[0].text;
 const license = read('node_modules/three/LICENSE');
 const inserts = {

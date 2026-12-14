@@ -4,6 +4,10 @@
 
 ## 打开实验台
 
+[在线体验](https://rubbishbro.github.io/Optical-Fruit-Simulation/) · [直达算法教学](https://rubbishbro.github.io/Optical-Fruit-Simulation/#lab) · [直达光子轨迹](https://rubbishbro.github.io/Optical-Fruit-Simulation/#photon)
+
+在线版用于课堂演示和 ML 计算过程可视化，使用内置记录。需要「读取 Run」时请使用本地服务。
+
 从 [GitHub Releases](https://github.com/rubbishbro/Optical-Fruit-Simulation/releases/latest) 下载单文件 HTML，或解压 `Fruitsim-Studio.zip` 并打开 `static/index.html`。ZIP 根目录含只读服务和三个示例 Run。以下开发命令适用于源码检出，在本目录使用 Node 22、npm 构建。
 
 ```sh
