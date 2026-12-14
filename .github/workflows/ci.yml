@@ -20,13 +20,28 @@ jobs:
 
   python:
     runs-on: ubuntu-latest
+    env:
+      FRUITSIM_CLI: ${{ github.workspace }}/build/apps/fruitsim_cli/fruitsim_cli
+      OPENBLAS_NUM_THREADS: "1"
+      MKL_NUM_THREADS: "1"
+      OMP_NUM_THREADS: "1"
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - name: Install Python package and visualization test dependencies
-        run: pip install './python[visualize]'
+      - name: Build the CLI used by physical Run tests
+        run: |
+          cmake -S . -B build -DCMAKE_BUILD_TYPE=Debug -DCMAKE_CXX_FLAGS_DEBUG="-O2 -g0"
+          cmake --build build --target fruitsim_cli --parallel 2
+          test -x "$FRUITSIM_CLI"
+      - name: Install Python package with baseline numerical dependencies
+        run: pip install './python[visualize]' numpy==2.4.4 scipy==1.17.1 scikit-learn==1.8.0
+      - name: Compare six P0 cases and current CARS with frozen baselines
+        run: |
+          python scripts/tests/check_refactor_baseline.py \
+            --binary "$FRUITSIM_CLI" --output "$RUNNER_TEMP/fruitsim-baseline" \
+            --reference docs/refactor/baseline.json
       - run: fruitsim-ml generate-demo --output data/synthetic/synthetic_golden_delicious_smoke.csv --samples 80 --seed 42
       - run: fruitsim-ml train --config configs/ml_smoke.json
       - run: python -m unittest discover -s python/tests -v
@@ -41,6 +56,12 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
+      - name: Build Studio and verify embedded physical and ML records
+        working-directory: apps/fruitsim_studio
+        run: |
+          npm ci --no-audit --no-fund
+          npm run build
+          npm test
       - name: Validate committed WebGL teaching references (no Unity needed)
         run: python scripts/verify_web_teaching_assets.py --require-catalog
       - name: Node teaching and renderer contract tests

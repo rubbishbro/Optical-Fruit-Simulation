@@ -12,6 +12,11 @@ StatisticalFujiShape load_statistical_fuji_shape(const std::filesystem::path& pa
 {
     std::ifstream stream(path);
     if (!stream) throw std::runtime_error("Cannot open statistical shape: " + path.string());
+    return read_statistical_fuji_shape(stream);
+}
+
+StatisticalFujiShape read_statistical_fuji_shape(std::istream& stream)
+{
     nlohmann::json document;
     stream >> document;
     if (document.value("schema_version", 0) != 1

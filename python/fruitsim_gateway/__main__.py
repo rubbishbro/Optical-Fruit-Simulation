@@ -8,6 +8,7 @@ from pathlib import Path
 from fruitsim_protocol.journal import EventJournal
 
 from .orchestrator import RunOrchestrator
+from .recovery import journal_writer
 from .server import ProtocolHub, ProtocolServer
 
 
@@ -52,8 +53,8 @@ def handle_viewer_wavelength(command: dict) -> dict:
 
 
 def _demo_handlers(hub: ProtocolHub, orchestrator: RunOrchestrator) -> None:
-    hub.register("run.start", orchestrator.accept_start)
-    hub.register("run.cancel", orchestrator.accept_cancel)
+    hub.register("run.start", orchestrator.prepare_start, on_commit=orchestrator.start)
+    hub.register("run.cancel", orchestrator.prepare_cancel, on_commit=orchestrator.cancel)
     hub.register("viewer.set_wavelength", handle_viewer_wavelength)
 
 
@@ -69,13 +70,17 @@ async def _run(args: argparse.Namespace) -> None:
         timeout_seconds=args.pipeline_timeout,
     )
     _demo_handlers(hub, orchestrator)
+    await orchestrator.recover_pending()
     await server.start()
+    monitor = asyncio.create_task(orchestrator.monitor_pending())
     print(f"fruitsim-gateway listening on ws://{args.bind}:{args.port}", flush=True)
     assert server.server is not None
     try:
         async with server.server:
             await server.server.serve_forever()
     finally:
+        monitor.cancel()
+        await asyncio.gather(monitor, return_exceptions=True)
         await orchestrator.close()
         await server.close()
 
@@ -90,7 +95,8 @@ def main() -> int:
     parser.add_argument("--pipeline-timeout", type=float, default=300.0)
     args = parser.parse_args()
     try:
-        asyncio.run(_run(args))
+        with journal_writer(args.journal):
+            asyncio.run(_run(args))
     except KeyboardInterrupt:
         return 0
     return 0

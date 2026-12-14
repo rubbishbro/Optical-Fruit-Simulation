@@ -4,29 +4,30 @@
 #include <cmath>
 #include <limits>
 #include <stdexcept>
+#include <utility>
 
 namespace fruitsim {
 
-LayeredSphere::LayeredSphere(Vec3 center, std::vector<SphereLayer> inner_to_outer)
-    : center_(center), layers_(std::move(inner_to_outer))
+LayeredSphere::LayeredSphere(Vec3 center, std::vector<double> radii_mm)
+    : center_(center), radii_mm_(std::move(radii_mm))
 {
-    if (layers_.empty()) {
+    if (radii_mm_.empty()) {
         throw std::invalid_argument("LayeredSphere requires at least one layer");
     }
     double previous = 0.0;
-    for (const auto& layer : layers_) {
-        if (layer.name.empty() || layer.outer_radius_mm <= previous) {
+    for (const double radius : radii_mm_) {
+        if (!std::isfinite(radius) || radius <= previous) {
             throw std::invalid_argument("Layer radii must be positive and strictly increasing");
         }
-        previous = layer.outer_radius_mm;
+        previous = radius;
     }
 }
 
 int LayeredSphere::region_at(const Vec3& point, double tolerance_mm) const
 {
     const double radius = (point - center_).norm();
-    for (std::size_t index = 0; index < layers_.size(); ++index) {
-        if (radius <= layers_[index].outer_radius_mm + tolerance_mm) {
+    for (std::size_t index = 0; index < radii_mm_.size(); ++index) {
+        if (radius <= radii_mm_[index] + tolerance_mm) {
             return static_cast<int>(index);
         }
     }
@@ -79,9 +80,9 @@ std::optional<BoundaryHit> LayeredSphere::next_boundary(
 {
     double best = std::numeric_limits<double>::infinity();
     std::size_t boundary_index = 0;
-    for (std::size_t index = 0; index < layers_.size(); ++index) {
+    for (std::size_t index = 0; index < radii_mm_.size(); ++index) {
         for (const double distance : positive_intersections(
-                 ray, layers_[index].outer_radius_mm, epsilon_mm)) {
+                 ray, radii_mm_[index], epsilon_mm)) {
             const Vec3 after = ray.at(distance + epsilon_mm * 4.0);
             if (region_at(after, 0.0) != current_region && distance < best) {
                 best = distance;
@@ -95,7 +96,7 @@ std::optional<BoundaryHit> LayeredSphere::next_boundary(
 
     const Vec3 position = ray.at(best);
     const int next_region = region_at(ray.at(best + epsilon_mm * 4.0), 0.0);
-    Vec3 outward = (position - center_) / layers_[boundary_index].outer_radius_mm;
+    Vec3 outward = (position - center_) / radii_mm_[boundary_index];
     Vec3 normal = outward;
     if (current_region != kExteriorRegion && next_region != kExteriorRegion
         && next_region < current_region) {
@@ -123,7 +124,7 @@ std::optional<BoundaryHit> LayeredSphere::first_entry(const Ray& ray, double eps
         position,
         inward,
         kExteriorRegion,
-        static_cast<int>(layers_.size() - 1),
+        static_cast<int>(radii_mm_.size() - 1),
     };
 }
 

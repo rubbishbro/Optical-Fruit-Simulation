@@ -4,7 +4,6 @@ import hashlib
 import json
 import os
 import platform
-import sys
 import tempfile
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -17,8 +16,12 @@ from .contracts import (
     ContractError,
     SOURCE_TYPES,
     STATES,
+    read_manifest,
+    validate_manifest,
     validate_request,
+    validate_run_contents,
     validate_run_directory,
+    validate_status,
 )
 
 
@@ -88,6 +91,89 @@ def _sha256(path: Path) -> str:
     return digest.hexdigest()
 
 
+def _commit_manifest(root: Path, manifest: dict[str, Any], status: dict[str, Any]) -> dict[str, Any]:
+    committed = {**manifest, "status": status["state"], "status_snapshot": status}
+    validate_manifest(committed)
+    _atomic_write_json(root / "manifest.json", committed)
+    return committed
+
+
+def _restore_projection(root: Path, manifest: dict[str, Any]) -> dict[str, Any]:
+    state = manifest["status"]
+    if state == "completed":
+        # Never publish a recovered success before checking all registered files.
+        validate_run_contents(root, manifest)
+    path = root / "status.json"
+    try:
+        current = json.loads(path.read_text(encoding="utf-8"))
+        if not isinstance(current, dict):
+            raise ContractError("invalid status")
+        validate_status(current, root.name)
+    except (FileNotFoundError, ValueError):
+        current = {}
+    status = manifest.get("status_snapshot")
+    if status is None:  # Legacy runs only recorded the state in their manifest.
+        if current.get("state") == state:
+            return current
+        raise ContractError("legacy Run has no status snapshot for recovery")
+    if status != current:
+        _atomic_write_json(path, status)
+    return status
+
+
+def try_repair_status(root: Path) -> dict[str, Any] | None:
+    """Repair a committed terminal projection without inferring worker exit."""
+    if root.is_symlink():
+        raise ContractError("cannot recover a linked Run directory")
+    manifest = read_manifest(root)
+    if manifest["status"] not in TERMINAL_STATES:
+        return None
+    return _restore_projection(root, manifest)
+
+
+def repair_status(root: Path) -> dict[str, Any]:
+    status = try_repair_status(root)
+    if status is None:
+        raise ContractError("Run has no committed terminal state")
+    return status
+
+
+def resolve_after_exit(
+    root: Path, outcome: str, *, error_code: str = "", message: str = ""
+) -> dict[str, Any]:
+    """Resolve a confirmed worker exit. Only the worker can commit success."""
+    if outcome not in TERMINAL_STATES or root.is_symlink():
+        raise ContractError("invalid worker outcome or linked Run directory")
+    if not (root / "manifest.json").exists():
+        if outcome == "completed":
+            raise ContractError("worker exited without a Run manifest")
+        return {"state": outcome, "error_code": error_code, "message": message}
+
+    manifest = read_manifest(root)
+    if manifest["status"] in TERMINAL_STATES:
+        return _restore_projection(root, manifest)
+    if "status_snapshot" not in manifest:
+        raise ContractError("cannot finalize a legacy Run without a status snapshot")
+    if outcome == "completed":
+        outcome = "failed"
+        error_code = "incomplete_run"
+        message = "worker exited without committing a completed Run"
+    status = dict(schema_version=1, run_id=root.name, state=outcome, updated_at=utc_now())
+    if error_code:
+        status["error_code"] = error_code
+    if message:
+        status["message"] = message
+    _commit_manifest(root, manifest, status)
+    _atomic_write_json(root / "status.json", status)
+    return status
+
+
+def reconcile_run_after_exit(
+    root: Path, outcome: str, *, error_code: str = "", message: str = ""
+) -> str:
+    return resolve_after_exit(root, outcome, error_code=error_code, message=message)["state"]
+
+
 @dataclass
 class RunManager:
     """Create and update one immutable-once-completed Run directory."""
@@ -108,6 +194,7 @@ class RunManager:
         *,
         backend: str = "none",
         generator_version: str | None = None,
+        parent_run_id: str | None = None,
         configuration: Any | None = None,
         notes: list[str] | None = None,
     ) -> "RunManager":
@@ -116,12 +203,6 @@ class RunManager:
         if backend not in BACKENDS:
             raise ContractError(f"unsupported backend: {backend}")
         root = Path(output_root).expanduser().resolve() / run_id
-        if root.exists():
-            raise ContractError(f"run already exists and will not be overwritten: {root}")
-        root.mkdir(parents=True)
-        for directory in ("data", "logs", "simulation", "ml", "spatial", "visualizations"):
-            (root / directory).mkdir()
-
         request = {
             "schema_version": 1,
             "run_id": run_id,
@@ -139,7 +220,7 @@ class RunManager:
         manifest = {
             "schema_version": 1,
             "run_id": run_id,
-            "parent_run_id": None,
+            "parent_run_id": parent_run_id,
             "created_at": utc_now(),
             "status": "created",
             "source_type": source_type,
@@ -159,11 +240,17 @@ class RunManager:
             "artifacts_index": "artifacts.json",
             "notes": notes or [],
         }
+        validate_manifest(manifest)
+        try:
+            root.mkdir(parents=True)
+        except FileExistsError as exc:
+            raise ContractError(f"run already exists and will not be overwritten: {root}") from exc
+        for directory in ("data", "logs", "simulation", "ml", "spatial", "visualizations"):
+            (root / directory).mkdir()
         manager = cls(root, manifest, request, {})
         _atomic_write_json(root / "request.json", request)
-        _atomic_write_json(root / "manifest.json", manifest)
-        _atomic_write_json(root / "status.json", manager._status_document("created"))
         manager._write_artifacts()
+        manager._write_manifest_and_status(manager._status_document("created"))
         manager.log("created", message="Run directory created")
         return manager
 
@@ -185,9 +272,14 @@ class RunManager:
         document.update({key: value for key, value in fields.items() if value is not None})
         return document
 
+    def _ensure_current(self) -> None:
+        if read_manifest(self.root) != self.manifest:
+            raise ContractError("Run manifest changed since last commit")
+
     def _write_manifest_and_status(self, status: dict[str, Any]) -> None:
-        self.manifest["status"] = status["state"]
-        _atomic_write_json(self.root / "manifest.json", self.manifest)
+        if "status_snapshot" in self.manifest:
+            self._ensure_current()
+        self.manifest = _commit_manifest(self.root, self.manifest, status)
         _atomic_write_json(self.root / "status.json", status)
 
     def set_state(self, state: str, *, stage: str | None = None,
@@ -195,13 +287,18 @@ class RunManager:
                   message: str | None = None) -> None:
         if state not in STATES:
             raise ContractError(f"unsupported state: {state}")
-        if self.state in TERMINAL_STATES and state != self.state:
+        if self.state in TERMINAL_STATES:
+            if state == self.state:
+                return
             raise ContractError(f"terminal Run cannot transition from {self.state} to {state}")
         if state != self.state and state not in TRANSITIONS.get(self.state, set()):
             raise ContractError(f"invalid Run transition: {self.state} -> {state}")
         status = self._status_document(
             state, stage=stage, completed=completed, total=total, message=message
         )
+        if state == "completed":
+            self._commit_completion(status)
+            return
         self._write_manifest_and_status(status)
         self.log("state_changed", state=state, stage=stage, message=message)
 
@@ -223,6 +320,9 @@ class RunManager:
                      media_type: str, schema_version: int | None = 1,
                      producer: str | None = None, unit: str | None = None,
                      shape: list[int] | None = None, dtype: str | None = None) -> None:
+        if self.state in TERMINAL_STATES:
+            raise ContractError("cannot register artifacts on a terminal Run")
+        self._ensure_current()
         path = Path(path).resolve()
         if not path.is_file():
             raise ContractError(f"artifact file does not exist: {path}")
@@ -249,11 +349,20 @@ class RunManager:
             "artifacts": list(self.artifacts.values()),
         })
 
+    def _commit_completion(self, status: dict[str, Any]) -> dict[str, Any]:
+        try:
+            report = validate_run_directory(self.root)
+            if report["status"] != self.state:
+                raise ContractError("Run state changed before completion")
+            validate_status(status, self.run_id)
+        except (ValueError, OSError) as exc:
+            self.fail(exc, error_code="validation_failed")
+            raise
+        self._write_manifest_and_status(status)
+        self.log("state_changed", state="completed", stage=status.get("stage"), message=status.get("message"))
+        return {**report, "status": "completed"}
+
     def complete(self, *, message: str = "Run completed") -> dict[str, Any]:
-        if self.state not in {"postprocessing", "evaluating", "rendering", "generating_data"}:
+        if "completed" not in TRANSITIONS.get(self.state, set()):
             raise ContractError(f"cannot complete Run from state {self.state}")
-        if self.state != "rendering":
-            self.set_state("completed", message=message)
-        else:
-            self.set_state("completed", message=message)
-        return validate_run_directory(self.root)
+        return self._commit_completion(self._status_document("completed", message=message))

@@ -31,14 +31,30 @@ Vec3 component_max(const Vec3& lhs, const Vec3& rhs)
 }
 } // namespace
 
+MeshGeometry MeshGeometry::from_radial_shell(
+    StatisticalShapeMesh outer, Vec3 center, double thickness_mm)
+{
+    if (!std::isfinite(thickness_mm) || thickness_mm <= 0.0) {
+        throw std::invalid_argument("skin thickness must be positive");
+    }
+    StatisticalShapeMesh inner = outer;
+    for (std::size_t index = 0; index < outer.vertices_mm.size(); ++index) {
+        const Vec3 offset = outer.vertices_mm[index] - center;
+        const double radius = offset.norm();
+        if (radius <= thickness_mm) {
+            throw std::invalid_argument("skin thickness exceeds sampled mesh radius");
+        }
+        inner.vertices_mm[index] = center
+            + offset * ((radius - thickness_mm) / radius);
+    }
+    return MeshGeometry{std::move(outer), std::move(inner), center};
+}
+
 MeshGeometry::MeshGeometry(StatisticalShapeMesh outer, StatisticalShapeMesh inner,
     Vec3 center)
     : outer_(build_surface(std::move(outer), center)),
       inner_(build_surface(std::move(inner), center)), center_(center)
 {
-    if (outer_.mesh.faces.empty() || inner_.mesh.faces.empty()) {
-        throw std::invalid_argument("MeshGeometry requires non-empty meshes");
-    }
     for (const auto& vertex : outer_.mesh.vertices_mm) {
         outer_radius_mm_ = std::max(outer_radius_mm_, (vertex - center_).norm());
     }
@@ -50,6 +66,9 @@ MeshGeometry::MeshGeometry(StatisticalShapeMesh outer, StatisticalShapeMesh inne
 MeshGeometry::Surface MeshGeometry::build_surface(StatisticalShapeMesh mesh,
     const Vec3& center)
 {
+    if (mesh.faces.empty() || mesh.vertices_mm.size() < 3) {
+        throw std::invalid_argument("MeshGeometry requires non-empty triangle meshes");
+    }
     Surface surface;
     surface.mesh = std::move(mesh);
     surface.triangle_bounds.reserve(surface.mesh.faces.size());
@@ -267,9 +286,8 @@ double MeshGeometry::maximum_depth_along_segment(
     const Vec3& start, const Vec3& end) const
 {
     double maximum = 0.0;
-    constexpr int samples = 8;
-    for (int index = 0; index <= samples; ++index) {
-        const double fraction = static_cast<double>(index) / samples;
+    for (int index = 0; index <= depth_intervals; ++index) {
+        const double fraction = static_cast<double>(index) / depth_intervals;
         maximum = std::max(maximum, depth_from_outer_surface(
             start + fraction * (end - start)));
     }

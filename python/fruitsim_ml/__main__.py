@@ -32,6 +32,9 @@ def main() -> None:
     workflow.add_argument("--output", type=Path, required=True)
     workflow.add_argument("--experiment-id", default=None)
     workflow.add_argument("--seed", type=int, default=20260920)
+    for command in (visualize, workflow):
+        command.add_argument("--quantity", help="Spectral quantity, e.g. measured_reflectance")
+        command.add_argument("--tissue", help="Select one tissue from multi-tissue data")
     args = parser.parse_args()
     if args.command == "generate-demo":
         print(generate_synthetic_golden_delicious(args.output, args.samples, args.seed))
@@ -41,14 +44,14 @@ def main() -> None:
         print(json.dumps(validate_dataset(args.input), indent=2))
     elif args.command == "visualize-run":
         from .visualize import build_visualizations
-        print(build_visualizations(args.run_dir, args.output))
+        print(build_visualizations(args.run_dir, args.output, quantity=args.quantity, tissue=args.tissue))
     elif args.command == "run-workflow":
         experiment = run_workflow_from_run(
             args.run_dir,
             args.output,
             experiment_id=args.experiment_id,
             seed=args.seed,
-            definition=PipelineDefinition(),
+            definition=PipelineDefinition(), quantity=args.quantity, tissue=args.tissue,
         )
         print(json.dumps({
             "experiment_id": experiment.experiment_id,

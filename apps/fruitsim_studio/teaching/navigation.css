@@ -1,0 +1,219 @@
+#courses {
+  display: none;
+}
+.top {
+  display: flex;
+  align-items: flex-start;
+  gap: 16px;
+}
+.topright {
+  margin: 6px 0 0 auto;
+}
+#lessonNav {
+  flex: 1;
+  min-width: 0;
+}
+#coursePanel {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  column-gap: clamp(16px, 3vw, 50px);
+}
+#lessonNav button {
+  background: none;
+  border: 0;
+  border-radius: 0;
+  transition:
+    background-color 0.12s,
+    color 0.12s;
+  color: var(--muted);
+}
+#lessonNav button:focus-visible {
+  outline: 2px solid var(--sea);
+  outline-offset: -2px;
+  border-radius: 5px;
+}
+#lessonNav button:enabled:hover {
+  color: var(--sea);
+  background: #f2f8f6;
+}
+#lessonNav .stageButton {
+  position: relative;
+  min-height: 43px;
+  padding: 0 4px;
+  gap: 9px;
+  font-size: 16px;
+}
+.stageNumber {
+  font-size: 13px;
+  color: #728b8a;
+  letter-spacing: 0.03em;
+}
+#lessonNav .stageButton[aria-expanded='true'] {
+  font-weight: bold;
+  color: var(--sea);
+}
+.stageButton[aria-expanded='true'] .stageNumber {
+  color: var(--sea);
+}
+.stageButton[aria-expanded='true']:after {
+  content: '';
+  position: absolute;
+  bottom: 0;
+  inset-inline: 0;
+  height: 2px;
+  background: var(--sea);
+}
+.lessonList {
+  display: flex;
+  align-items: center;
+  order: 1;
+  flex-basis: 100%;
+  border-top: 1px solid #e7eeed;
+  padding: 6px 0;
+  gap: 8px;
+}
+#lessonNav [data-view] {
+  font-size: 15px;
+  min-height: 31px;
+  padding: 4px 13px;
+  border-radius: 5px;
+}
+#lessonNav [data-view][aria-pressed='true'] {
+  color: var(--sea);
+  background: var(--mint);
+  font-weight: bold;
+}
+@media (min-width: 901px) and (max-width: 1120px) {
+  #coursePanel {
+    column-gap: clamp(12px, 2vw, 23px);
+  }
+  #lessonNav .stageButton {
+    font-size: 15px;
+    gap: 6px;
+  }
+  #lessonNav [data-view] {
+    padding-inline: 8px;
+  }
+}
+@media (max-width: 900px) {
+  .top {
+    align-items: center;
+    padding: 6px 0;
+    gap: 8px;
+  }
+  .topright {
+    margin: 0 0 0 auto;
+  }
+  #lessonNav {
+    position: relative;
+    flex: 0 1 370px;
+  }
+  #lessonNav #courses {
+    display: flex;
+    min-height: 40px;
+    width: 100%;
+    padding: 6px 12px;
+    gap: 10px;
+    border: 1px solid #c9deda;
+    border-radius: 7px;
+    color: var(--sea);
+    background: #f5faf8;
+  }
+  #courseName {
+    border-left: 1px solid #c9deda;
+    padding-left: 10px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  #courses:after,
+  .stageButton:after {
+    content: '';
+    flex: none;
+    width: 7px;
+    height: 7px;
+    border: solid currentColor;
+    border-width: 0 1.5px 1.5px 0;
+    transform: rotate(45deg);
+    margin: -4px 2px 0 auto;
+  }
+  #courses[aria-expanded='true']:after,
+  .stageButton[aria-expanded='true']:after {
+    position: static;
+    transform: rotate(225deg);
+    background: none;
+    height: 7px;
+    margin-top: 4px;
+  }
+  .stageButton.direct:after {
+    transform: rotate(-45deg);
+    margin-top: 0;
+  }
+  .stageButton.direct.currentStage {
+    background: var(--mint);
+  }
+  #courses[aria-expanded='false'] + #coursePanel {
+    display: none;
+  }
+  #coursePanel {
+    position: absolute;
+    z-index: 4;
+    top: calc(100% + 5px);
+    left: 0;
+    display: block;
+    width: min(390px, 94vw);
+    padding: 5px 10px;
+    max-height: calc(100dvh - 66px);
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    border: 1px solid #d4e1df;
+    box-shadow: 0 10px 30px #153c3726;
+    border-radius: 10px;
+    background: white;
+  }
+  #lessonNav .stageButton {
+    justify-content: flex-start;
+    width: 100%;
+    padding: 0 10px;
+    gap: 12px;
+    min-height: 44px;
+    border-radius: 5px;
+    font-size: 15px;
+  }
+  #lessonNav .currentStage {
+    color: var(--sea);
+    font-weight: bold;
+  }
+  .lessonList {
+    display: grid;
+    gap: 2px;
+    border-top: 0;
+    padding: 0 0 5px 22px;
+    margin-left: 16px;
+    border-left: 1px solid #d5e5df;
+  }
+  #lessonNav [data-view] {
+    justify-content: flex-start;
+    min-height: 42px;
+    padding: 7px 10px;
+    white-space: normal;
+    text-align: left;
+  }
+  #lessonNav [data-view][aria-pressed='true']:after {
+    content: '';
+    margin-left: auto;
+    flex: none;
+    width: 9px;
+    height: 5px;
+    border: solid currentColor;
+    border-width: 0 0 1.8px 1.8px;
+    transform: rotate(-45deg) translateY(-2px);
+  }
+}
+@media (max-width: 360px) {
+  #lessonNav #courses {
+    font-size: 14px;
+    gap: 7px;
+    padding-inline: 9px;
+  }
+}

@@ -1,4 +1,5 @@
 #include "fruitsim/cuda/cuda_backend.hpp"
+#include "fruitsim/runtime/statistics.hpp"
 
 #include <cuda_runtime.h>
 
@@ -621,51 +622,6 @@ __global__ void transport_kernel(DeviceProblem problem, DeviceBatchOutput output
     output.maximum_depth[local] = maximum_depth;
 }
 
-double standard_error(const std::vector<double>& values)
-{
-    if (values.size() < 2) return 0.0;
-    const double mean = std::accumulate(values.begin(), values.end(), 0.0) / values.size();
-    double squared = 0.0;
-    for (double value : values) squared += (value - mean) * (value - mean);
-    return std::sqrt(squared / (values.size() - 1) / values.size());
-}
-
-double histogram_quantile(
-    const std::vector<std::uint64_t>& histogram, double quantile, double max_depth)
-{
-    const std::uint64_t total = std::accumulate(
-        histogram.begin(), histogram.end(), std::uint64_t{0});
-    if (total == 0) return 0.0;
-    const std::uint64_t target = static_cast<std::uint64_t>(std::ceil(quantile * total));
-    std::uint64_t cumulative = 0;
-    for (std::size_t index = 0; index < histogram.size(); ++index) {
-        cumulative += histogram[index];
-        if (cumulative >= target) {
-            return (static_cast<double>(index) + 0.5) / histogram.size() * max_depth;
-        }
-    }
-    return max_depth;
-}
-
-double weighted_histogram_quantile(
-    const std::vector<double>& histogram, double zero_depth_weight,
-    double quantile, double max_depth)
-{
-    const double total = zero_depth_weight
-        + std::accumulate(histogram.begin(), histogram.end(), 0.0);
-    if (total <= 0.0) return 0.0;
-    const double target = quantile * total;
-    if (target <= zero_depth_weight) return 0.0;
-    double cumulative = zero_depth_weight;
-    for (std::size_t index = 0; index < histogram.size(); ++index) {
-        cumulative += histogram[index];
-        if (cumulative >= target) {
-            return (static_cast<double>(index) + 0.5) / histogram.size() * max_depth;
-        }
-    }
-    return max_depth;
-}
-
 float3 to_float3(const Vec3& value)
 {
     return make_float3(static_cast<float>(value.x()), static_cast<float>(value.y()),
@@ -693,6 +649,8 @@ SimulationResult CudaTransportBackend::run(const SimulationProblem& problem,
     const ProgressSink& progress, const std::atomic_bool* cancel) const
 {
     problem.validate();
+    problem.validate_backend("cuda");
+    const auto& sphere = problem.geometry().sphere();
     int device_count = 0;
     check_cuda(cudaGetDeviceCount(&device_count), "cudaGetDeviceCount");
     if (device_count == 0) throw std::runtime_error("No CUDA device is available");
@@ -722,11 +680,11 @@ SimulationResult CudaTransportBackend::run(const SimulationProblem& problem,
         {"threads_per_block", "256"},
         {"reduction", "per_photon_fixed_host_order"},
     };
-    const std::size_t region_count = problem.domain.layers().size();
+    const auto region_count = problem.region_count();
     std::vector<float> radii;
-    for (std::size_t index = 0; index < problem.domain.layers().size(); ++index) {
-        const auto& layer = problem.domain.layers()[index];
-        radii.push_back(static_cast<float>(layer.outer_radius_mm));
+    radii.reserve(region_count);
+    for (const double radius : sphere.radii_mm()) {
+        radii.push_back(static_cast<float>(radius));
     }
     DeviceBuffer<float> device_radii(radii.size());
     device_radii.copy_from(radii);
@@ -741,7 +699,7 @@ SimulationResult CudaTransportBackend::run(const SimulationProblem& problem,
     const double cuda_boundary_nudge = std::max(
         problem.execution.boundary_epsilon_mm,
         16.0 * std::numeric_limits<float>::epsilon()
-            * problem.domain.outer_radius_mm());
+            * sphere.outer_radius_mm());
     output.runtime_metadata["boundary_nudge_mm"] = std::to_string(cuda_boundary_nudge);
     DeviceBuffer<double> device_entry_reflected(largest_batch);
     DeviceBuffer<double> device_exit_reflected(largest_batch);
@@ -789,7 +747,7 @@ SimulationResult CudaTransportBackend::run(const SimulationProblem& problem,
         device_trajectory_count.zero();
 
         DeviceProblem device_problem{};
-        device_problem.center = to_float3(problem.domain.center());
+        device_problem.center = to_float3(sphere.center());
         device_problem.radii = device_radii.get();
         device_problem.region_count = static_cast<int>(region_count);
         device_problem.exterior_refractive_index = static_cast<float>(
@@ -839,16 +797,9 @@ SimulationResult CudaTransportBackend::run(const SimulationProblem& problem,
         result.wavelength_nm = spectrum.wavelength_nm;
         result.absorbed_by_region.assign(region_count, 0.0);
         result.radial_reflectance.assign(problem.scoring.radial_bins, 0.0);
-        result.weighted_mean_path_by_region_mm.assign(region_count, 0.0);
-        result.path_fraction_by_region.assign(region_count, 0.0);
-        std::vector<std::uint64_t> depth_histogram(problem.scoring.depth_bins, 0);
-        std::vector<double> detected_depth_histogram(problem.scoring.depth_bins, 0.0);
-        std::vector<double> batch_reflectance;
-        std::vector<double> batch_transmittance;
-        double detected_depth_weighted_sum = 0.0;
-        double detected_total_path_weighted_sum = 0.0;
-        std::vector<double> detected_path_weighted_sum_by_region(region_count, 0.0);
-        double detected_zero_depth_weight = 0.0;
+        WavelengthStatistics stats(problem, problem.scoring);
+        const auto traced = std::min<std::uint64_t>(total, problem.scoring.trajectory_limit);
+        std::vector<bool> entry_accepted(traced), accepted(traced);
 
         for (std::size_t batch_index = 0; batch_index < batch_count; ++batch_index) {
             if (cancel && cancel->load()) break;
@@ -893,27 +844,32 @@ SimulationResult CudaTransportBackend::run(const SimulationProblem& problem,
                     result.radial_reflectance[static_cast<std::size_t>(
                         reflected_bins_all[local])] += exit_reflected;
                 }
+                const auto id = first + local;
+                if (id < traced) {
+                    entry_accepted[id] = entry_detected_all[local] != 0;
+                    accepted[id] = entry_accepted[id] || exit_detected_all[local];
+                }
                 if (entry_detected_all[local]) {
                     ++result.detected_photon_count;
                     result.detected_weight += entry_reflected;
                     result.detected_specular_weight += entry_reflected;
-                    detected_zero_depth_weight += entry_reflected;
+                    stats.detected_zero_depth_weight += entry_reflected;
                 }
                 if (exit_detected_all[local]) {
                     ++result.detected_photon_count;
                     result.detected_weight += exit_reflected;
                     result.detected_diffuse_weight += exit_reflected;
                     const double depth = maximum_depths_all[local];
-                    detected_depth_weighted_sum += exit_reflected * depth;
-                    if (depth <= 0.0) detected_zero_depth_weight += exit_reflected;
-                    else detected_depth_histogram[depth_bins_all[local]] += exit_reflected;
+                    stats.detected_depth_weighted_sum += exit_reflected * depth;
+                    if (depth <= 0.0) stats.detected_zero_depth_weight += exit_reflected;
+                    else stats.detected_depth_histogram[depth_bins_all[local]] += exit_reflected;
                     for (std::size_t region = 0; region < region_count; ++region) {
                         const double path = paths_by_region_all[local * region_count + region];
-                        detected_total_path_weighted_sum += exit_reflected * path;
-                        detected_path_weighted_sum_by_region[region] += exit_reflected * path;
+                        stats.detected_total_path_weighted_sum += exit_reflected * path;
+                        stats.detected_path_weighted_sum_by_region[region] += exit_reflected * path;
                     }
                 }
-                ++depth_histogram[depth_bins_all[local]];
+                ++stats.depth_histogram[depth_bins_all[local]];
                 if (termination_codes_all[local] == 1) ++result.boundary_failures;
                 if (termination_codes_all[local] == 3) ++result.max_event_terminations;
                 for (std::size_t region = 0; region < region_count; ++region) {
@@ -924,65 +880,14 @@ SimulationResult CudaTransportBackend::run(const SimulationProblem& problem,
             result.reflectance += batch_r;
             result.transmittance += batch_t;
             result.photons += count;
-            batch_reflectance.push_back(batch_r / count);
-            batch_transmittance.push_back(batch_t / count);
+            stats.batch_reflectance.push_back(batch_r / count);
+            stats.batch_transmittance.push_back(batch_t / count);
             if (progress) progress({wavelength_index, result.photons, total});
         }
 
-        if (result.photons > 0) {
-            const double scale = 1.0 / result.photons;
-            result.reflectance *= scale;
-            result.transmittance *= scale;
-            result.discarded_weight *= scale;
-            for (double& value : result.absorbed_by_region) value *= scale;
-            for (double& value : result.radial_reflectance) value *= scale;
-            result.absorption_grid = device_grid.copy_to_host();
-            for (double& value : result.absorption_grid) value *= scale;
-        }
-        result.reflectance_standard_error = standard_error(batch_reflectance);
-        result.transmittance_standard_error = standard_error(batch_transmittance);
-        const double absorbed = std::accumulate(
-            result.absorbed_by_region.begin(), result.absorbed_by_region.end(), 0.0);
-        result.energy_residual = 1.0 - result.reflectance - result.transmittance
-            - absorbed - result.discarded_weight;
-        const double max_depth = problem.domain.outer_radius_mm();
-        result.penetration_q50_mm = histogram_quantile(depth_histogram, 0.5, max_depth);
-        result.penetration_q90_mm = histogram_quantile(depth_histogram, 0.9, max_depth);
-        result.detected_weight = result.detected_specular_weight
-            + result.detected_diffuse_weight;
-        if (result.photons > 0) {
-            result.detection_efficiency = result.detected_weight / result.photons;
-            result.detected_reflectance = result.detection_efficiency;
-        }
-        if (result.detected_weight > 0.0) {
-            result.detected_penetration_mean_mm = detected_depth_weighted_sum
-                / result.detected_weight;
-            result.detected_penetration_median_mm = weighted_histogram_quantile(
-                detected_depth_histogram, detected_zero_depth_weight, 0.5, max_depth);
-            result.weighted_mean_total_path_mm = detected_total_path_weighted_sum
-                / result.detected_weight;
-        }
-        for (std::size_t region = 0; region < region_count; ++region) {
-            if (result.detected_weight > 0.0) {
-                result.weighted_mean_path_by_region_mm[region] =
-                    detected_path_weighted_sum_by_region[region] / result.detected_weight;
-            }
-            if (detected_total_path_weighted_sum > 0.0) {
-                result.path_fraction_by_region[region] =
-                    detected_path_weighted_sum_by_region[region]
-                    / detected_total_path_weighted_sum;
-            }
-            if (problem.domain.layers()[region].name == "skin") {
-                result.weighted_mean_skin_path_mm =
-                    result.weighted_mean_path_by_region_mm[region];
-                result.skin_path_fraction = result.path_fraction_by_region[region];
-            }
-            if (problem.domain.layers()[region].name == "flesh") {
-                result.weighted_mean_flesh_path_mm =
-                    result.weighted_mean_path_by_region_mm[region];
-                result.flesh_path_fraction = result.path_fraction_by_region[region];
-            }
-        }
+        if (result.photons == 0) break;
+        result.absorption_grid = device_grid.copy_to_host();
+        stats.finalize(problem, result);
 
         if (trajectory_capacity > 0) {
             const auto count_value = device_trajectory_count.copy_to_host();
@@ -993,7 +898,8 @@ SimulationResult CudaTransportBackend::run(const SimulationProblem& problem,
             for (std::size_t index = 0; index < points; ++index) {
                 const auto& point = raw[index];
                 result.trajectories.push_back({point.photon_id, point.event,
-                    {point.x, point.y, point.z}, point.weight, point.region});
+                    {point.x, point.y, point.z}, point.weight, point.region,
+                    accepted.at(point.photon_id), entry_accepted.at(point.photon_id)});
             }
             std::sort(result.trajectories.begin(), result.trajectories.end(),
                 [](const auto& left, const auto& right) {
@@ -1003,6 +909,7 @@ SimulationResult CudaTransportBackend::run(const SimulationProblem& problem,
         }
         output.wavelengths.push_back(std::move(result));
     }
+    output.finish(problem, cancel && cancel->load());
     output.elapsed_seconds = std::chrono::duration<double>(
         std::chrono::steady_clock::now() - started).count();
     return output;

@@ -1,78 +1,31 @@
 from __future__ import annotations
 
 import asyncio
-from datetime import datetime, timezone
-import json
-import math
+import logging
 import os
 from pathlib import Path
-import re
 import sys
-import tempfile
 from typing import Any, Awaitable, Callable
 
+from fruitsim_pipeline.run_manager import resolve_after_exit
 from fruitsim_protocol.journal import EventJournal
+
+from . import recovery
+from .inputs import (
+    DEFAULT_SAMPLES, DEFAULT_SEED, MAX_SAMPLES, MAX_SEED, MIN_SAMPLES,
+    RunInputError, coerce_integer, validate_run_id,
+)
 
 
 EventSink = Callable[[dict[str, Any]], Awaitable[None]]
 CommandFactory = Callable[[str, int, int], list[str]]  # (run_id, seed, samples) -> argv
 
-# Run states that must never be overwritten by a late cancellation.
-TERMINAL_RUN_STATES = {"completed", "failed", "cancelled"}
-
-# Mirrors fruitsim_pipeline.contracts.RUN_ID_RE: an identifier may not start with
-# a dot and never contains path separators, which blocks "." / ".." / traversal.
-RUN_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,119}$")
-RESERVED_RUN_IDS = {".", ".."}
-DEFAULT_SEED = 20260919
-DEFAULT_SAMPLES = 120
-MAX_SEED = 2**31 - 1
-# MathSyntheticConfig defaults batch_count=6 and requires batch_count <= samples,
-# so samples below 6 would only fail later inside the pipeline.
-MIN_SAMPLES = 6
-MAX_SAMPLES = 5000
 MAX_CAPTURED_OUTPUT = 4000
-
-
-class RunInputError(ValueError):
-    """Raised when a run.start / run.cancel command is unsafe or out of range."""
+logger = logging.getLogger(__name__)
 
 
 class _RunCancelled(Exception):
     """Internal signal: the run was cancelled by the user (handled, not a crash)."""
-
-
-def validate_run_id(value: Any) -> str:
-    if not isinstance(value, str) or not value:
-        raise RunInputError("run_id 必须是非空字符串")
-    if value in RESERVED_RUN_IDS or "/" in value or "\\" in value:
-        raise RunInputError("run_id 不允许使用 '.'、'..' 或路径分隔符")
-    if not RUN_ID_RE.fullmatch(value):
-        raise RunInputError(
-            "run_id 只能包含字母、数字、下划线、点和连字符，且以字母或数字开头（最长 120 字符）"
-        )
-    return value
-
-
-def coerce_integer(value: Any, *, name: str, minimum: int, maximum: int) -> int:
-    if isinstance(value, bool):
-        raise RunInputError(f"{name} 必须是整数")
-    if isinstance(value, int):
-        number = value
-    elif isinstance(value, float):
-        if not math.isfinite(value) or not value.is_integer():
-            raise RunInputError(f"{name} 必须是整数")
-        number = int(value)
-    elif isinstance(value, str):
-        text = value.strip()
-        if not re.fullmatch(r"[+-]?\d+", text):
-            raise RunInputError(f"{name} 必须是整数")
-        number = int(text)
-    else:
-        raise RunInputError(f"{name} 必须是整数")
-    if number < minimum or number > maximum:
-        raise RunInputError(f"{name} 必须在 {minimum} 到 {maximum} 之间")
-    return number
 
 
 class RunOrchestrator:
@@ -111,18 +64,23 @@ class RunOrchestrator:
         self._command_factory = command_factory or self._default_command
         self._tasks: dict[str, asyncio.Task[None]] = {}
         self._processes: dict[str, asyncio.subprocess.Process] = {}
-        # Every identifier ever accepted is reserved for the lifetime of the
-        # orchestrator: a failed or immediately-cancelled run must not let the
-        # caller reuse the id and collide with the reserved terminal state.
-        self._allocated: set[str] = set()
+        self._allocated, self._pending = recovery.history(journal.replay())
+        self._tokens: dict[str, str] = {}
+        self._recovery_errors: set[str] = set()
         self._cancel_requested: set[str] = set()
         self._terminal: set[str] = set()
         self._reapers: dict[str, asyncio.Task[None]] = {}
+        self._communicating: set[str] = set()
         self._unreaped: set[str] = set()
         self._closing = False
 
     # ------------------------------------------------------------------ start
     def accept_start(self, command: dict[str, Any]) -> dict[str, Any]:
+        result = self.prepare_start(command)
+        self.start(result["payload"])
+        return result
+
+    def prepare_start(self, command: dict[str, Any]) -> dict[str, Any]:
         if self._closing:
             raise RunInputError("服务正在关闭，无法接受新任务")
         payload = command.get("payload") or {}
@@ -147,11 +105,6 @@ class RunOrchestrator:
         else:
             run_id = validate_run_id(requested)
             self._require_available(run_id)
-        self._allocated.add(run_id)
-
-        task = asyncio.create_task(self._execute(run_id, seed, samples))
-        self._tasks[run_id] = task
-        task.add_done_callback(lambda finished, rid=run_id: self._cleanup(rid, finished))
         return {
             "kind": "run_accepted",
             "stage": "queued",
@@ -159,13 +112,21 @@ class RunOrchestrator:
             "payload": {"run_id": run_id, "mode": mode, "seed": seed, "samples": samples},
         }
 
+    def start(self, payload: dict[str, Any]) -> None:
+        run_id = payload["run_id"]
+        self._allocated.add(run_id)
+        task = asyncio.create_task(self._execute(run_id, payload["seed"], payload["samples"]))
+        self._tasks[run_id] = task
+        task.add_done_callback(lambda finished: self._cleanup(run_id, finished))
+
     def _require_available(self, run_id: str) -> None:
         task = self._tasks.get(run_id)
         if task is not None and not task.done() and run_id not in self._terminal:
             raise RunInputError(f"任务 {run_id} 正在运行，请勿重复提交")
         if run_id in self._allocated:
             raise RunInputError(f"任务标识 {run_id} 已被使用，请指定新的任务名称")
-        if (self.output_root / run_id).exists():
+        root = self.output_root / run_id
+        if root.exists() or root.is_symlink():
             raise RunInputError(f"结果目录已存在：{run_id}；请使用新的任务名称")
 
     def _unique_run_id(self, base: str) -> str:
@@ -184,10 +145,16 @@ class RunOrchestrator:
         task = self._tasks.get(run_id)
         if task is not None and not task.done() and run_id not in self._terminal:
             return True
-        return (self.output_root / run_id).exists()
+        root = self.output_root / run_id
+        return root.exists() or root.is_symlink()
 
     # ----------------------------------------------------------------- cancel
     def accept_cancel(self, command: dict[str, Any]) -> dict[str, Any]:
+        result = self.prepare_cancel(command)
+        self.cancel(result["payload"])
+        return result
+
+    def prepare_cancel(self, command: dict[str, Any]) -> dict[str, Any]:
         payload = command.get("payload") or {}
         if not isinstance(payload, dict):
             raise RunInputError("payload 必须是对象")
@@ -199,11 +166,9 @@ class RunOrchestrator:
         task = self._tasks.get(run_id)
         active = task is not None and not task.done() and run_id not in self._terminal
         if active:
-            # Acknowledge the request immediately; the terminal run_cancelled
-            # event is only published after the child process has exited.
-            self._cancel_requested.add(run_id)
-            self._ensure_reaper(run_id)
             message = "已请求取消，等待子进程退出"
+        elif run_id in self._pending:
+            message = "重启前任务仍待确认，无法直接取消"
         else:
             message = "该任务不在运行中"
         return {
@@ -213,10 +178,16 @@ class RunOrchestrator:
             "payload": {"run_id": run_id, "active": active, "message": message},
         }
 
+    def cancel(self, payload: dict[str, Any]) -> None:
+        if payload["active"]:
+            run_id = payload["run_id"]
+            self._cancel_requested.add(run_id)
+            self._ensure_reaper(run_id)
+
     async def wait(self, run_id: str) -> None:
         task = self._tasks.get(run_id)
         if task is not None:
-            await task
+            await asyncio.shield(task)
 
     # ------------------------------------------------------------------ close
     async def close(self) -> None:
@@ -227,13 +198,12 @@ class RunOrchestrator:
         for run_id, _ in active:
             self._cancel_requested.add(run_id)
             self._ensure_reaper(run_id)
-        # A previously unreaped handle (task already finished, child still
-        # alive) gets one more bounded attempt instead of being leaked.
         for run_id in list(self._unreaped):
             process = self._processes.get(run_id)
-            if process is not None and process.returncode is None:
-                if await self._terminate_and_reap(process):
-                    self._unreaped.discard(run_id)
+            if process is not None and await self._terminate_and_reap(process):
+                self._unreaped.discard(run_id)
+                self._processes.pop(run_id, None)
+                self._repair_delayed_exit(run_id)
         if active:
             tasks = [task for _, task in active]
             try:
@@ -294,9 +264,16 @@ class RunOrchestrator:
 
     async def _reap(self, run_id: str, process: asyncio.subprocess.Process) -> None:
         try:
-            await self._terminate_and_reap(process)
-        except Exception:  # noqa: BLE001 - reaping must never crash the loop
-            pass
+            reaped = await self._terminate_and_reap(process)
+        except Exception:
+            reaped = False
+        if not reaped and run_id not in self._terminal:
+            # A live child can keep its pipes open indefinitely. Stop waiting
+            # for EOF once bounded reaping failed. close() retains the handle.
+            self._unreaped.add(run_id)
+            task = self._tasks.get(run_id)
+            if task is not None and run_id in self._communicating:
+                task.cancel()
 
     async def _await_exit(self, process: asyncio.subprocess.Process, timeout: float) -> bool:
         if process.returncode is not None:
@@ -325,89 +302,15 @@ class RunOrchestrator:
             pass
         return await self._await_exit(process, self.kill_seconds)
 
-    # ------------------------------------------------- run status reconciliation
-    @staticmethod
-    def _read_json_object(path: Path) -> dict[str, Any] | None:
-        try:
-            value = json.loads(path.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            return None
-        return value if isinstance(value, dict) else None
-
-    @staticmethod
-    def _atomic_write_json(path: Path, document: dict[str, Any]) -> None:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        descriptor, temporary_name = tempfile.mkstemp(
-            prefix=f".{path.name}.", suffix=".tmp", dir=path.parent
-        )
-        temporary_path = Path(temporary_name)
-        try:
-            with os.fdopen(descriptor, "w", encoding="utf-8") as stream:
-                json.dump(document, stream, ensure_ascii=False, indent=2)
-                stream.write("\n")
-                stream.flush()
-                os.fsync(stream.fileno())
-            os.replace(temporary_path, path)
-        finally:
-            temporary_path.unlink(missing_ok=True)
-
-    def _run_manifest_state(self, run_id: str) -> str | None:
-        manifest = self._read_json_object(self.output_root / run_id / "manifest.json")
-        if manifest is None:
-            return None
-        state = manifest.get("status")
-        return state if isinstance(state, str) else None
-
-    def _sync_run_terminal(
-        self, run_id: str, state: str, *, error_code: str, message: str
-    ) -> bool:
-        """Reconcile a partial Run's manifest/status with a gateway terminal.
-
-        Only called after the child has safely exited. It refuses to overwrite
-        an already-terminal Run (completed/failed/cancelled), and never touches
-        any data artifact. Returns True when a write happened.
-        """
-        if state not in {"cancelled", "failed"}:
-            return False
-        run_dir = self.output_root / run_id
-        manifest = self._read_json_object(run_dir / "manifest.json")
-        status = self._read_json_object(run_dir / "status.json")
-        if manifest is None and status is None:
-            return False
-        current = None
-        if isinstance(status, dict):
-            current = status.get("state")
-        if not isinstance(current, str) and isinstance(manifest, dict):
-            current = manifest.get("status")
-        if current in TERMINAL_RUN_STATES:
-            return False
-        updated_at = (
-            datetime.now(timezone.utc).replace(microsecond=0).isoformat().replace("+00:00", "Z")
-        )
-        try:
-            if isinstance(manifest, dict):
-                manifest = dict(manifest)
-                manifest["status"] = state
-                self._atomic_write_json(run_dir / "manifest.json", manifest)
-            if isinstance(status, dict):
-                status = dict(status)
-                status["state"] = state
-                status["updated_at"] = updated_at
-                status["error_code"] = error_code
-                status["message"] = message
-                self._atomic_write_json(run_dir / "status.json", status)
-        except OSError:
-            # Reconciliation is best-effort and must never mask the terminal
-            # event the client is waiting for.
-            return False
-        return True
-
-
     def _cleanup(self, run_id: str, task: asyncio.Task[None]) -> None:
         # Keep the handle of a child that is still alive so close() can retry;
         # dropping it would lose the only way to reclaim the process.
         process = self._processes.get(run_id)
+        if not task.cancelled() and task.exception() is not None:
+            logger.error("Run %s task failed", run_id, exc_info=task.exception())
         if process is None or process.returncode is not None:
+            if run_id in self._unreaped:
+                self._repair_delayed_exit(run_id)
             self._processes.pop(run_id, None)
             self._unreaped.discard(run_id)
         self._cancel_requested.discard(run_id)
@@ -416,41 +319,84 @@ class RunOrchestrator:
                 if old_task.done() and old_id != run_id:
                     del self._tasks[old_id]
 
-    async def _publish(
-        self,
-        run_id: str,
-        *,
-        kind: str,
-        stage: str,
-        status: str,
-        payload: dict[str, Any] | None = None,
-    ) -> None:
-        event = self.journal.append_event(
-            run_id=run_id,
-            kind=kind,
-            stage=stage,
-            status=status,
-            payload=payload or {},
-        )
-        await self.emit(event)
+    def _forget_worker(self, run_id: str) -> None:
+        token = self._tokens.pop(run_id, None)
+        if token:
+            try:
+                recovery.marker(self.output_root / run_id, token).unlink(missing_ok=True)
+            except OSError:
+                logger.warning("Could not remove worker marker for %s", run_id, exc_info=True)
 
-    async def _finish(
-        self,
-        run_id: str,
-        *,
-        kind: str,
-        stage: str,
-        status: str,
-        payload: dict[str, Any] | None = None,
+    def _repair_delayed_exit(self, run_id: str) -> None:
+        try:
+            resolve_after_exit(self.output_root / run_id, "failed", error_code="worker_unreaped",
+                               message="子进程退出确认延迟")
+        except (ValueError, OSError):
+            logger.exception("Could not reconcile %s after delayed exit", run_id)
+            return
+        self._forget_worker(run_id)
+
+    async def recover_pending(self) -> None:
+        for run_id, item in list(self._pending.items()):
+            root = self.output_root / run_id
+            if item.reported and item.token and not recovery.marker(root, item.token).exists():
+                del self._pending[run_id]
+                continue
+            try:
+                resolved = recovery.recover(root, item)
+                if resolved is None:
+                    continue
+                if item.token:
+                    self._tokens[run_id] = item.token
+                if not item.reported:
+                    await self._terminal_event(run_id, resolved, stage="recovery", recovered=True)
+                self._forget_worker(run_id)
+                del self._pending[run_id]
+            except (ValueError, OSError) as exc:
+                if run_id not in self._recovery_errors:
+                    logger.warning("Cannot yet recover Run %s: %s", run_id, exc)
+                    self._recovery_errors.add(run_id)
+
+    async def monitor_pending(self) -> None:
+        while self._pending and not self._closing:
+            await asyncio.sleep(2)
+            await self.recover_pending()
+
+    async def _broadcast(self, event: dict[str, Any]) -> None:
+        try:
+            await self.emit(event)
+        except Exception:
+            logger.warning("Broadcast failed for event %s, available via replay", event["seq"], exc_info=True)
+
+    async def _progress(self, run_id: str, stage: str, status: str, **fields: Any) -> None:
+        event = self.journal.append_event(
+            run_id=run_id, kind="run_progress", stage=stage, status=status,
+            payload={"run_id": run_id, **fields},
+        )
+        await self._broadcast(event)
+
+    async def _terminal_event(
+        self, run_id: str, result: dict[str, Any], stage: str, **fields: Any,
     ) -> None:
-        # A terminal state is published at most once per run.
         if run_id in self._terminal:
             return
+        state = result["state"]
+        payload = {"run_id": run_id, **fields}
+        if state == "completed":
+            stage = "completed"
+            payload["run_dir"] = str(self.output_root / run_id)
+        elif state == "cancelled":
+            stage = "control"
+        else:
+            payload.update(error_code=result.get("error_code") or "pipeline_failed",
+                           message=result.get("message") or "Run did not complete")
+        event = self.journal.append_event(
+            run_id=run_id, kind=f"run_{state}", stage=stage, status=state, payload=payload,
+        )
         self._terminal.add(run_id)
-        try:
-            await self._publish(run_id, kind=kind, stage=stage, status=status, payload=payload or {})
-        except Exception:
-            pass
+        if run_id not in self._unreaped:
+            self._forget_worker(run_id)
+        await self._broadcast(event)
 
     def _default_command(self, run_id: str, seed: int, samples: int) -> list[str]:
         return [
@@ -477,203 +423,89 @@ class RunOrchestrator:
         return environment
 
     # ---------------------------------------------------------------- execute
-    async def _execute(self, run_id: str, seed: int, samples: int) -> None:
-        try:
-            await self._publish(
-                run_id, kind="run_progress", stage="queued", status="queued", payload={"run_id": run_id}
-            )
-            await asyncio.sleep(0)
-            if self._closing or run_id in self._cancel_requested:
+    def _cancelled(self, run_id: str) -> bool:
+        return self._closing or run_id in self._cancel_requested
+
+    async def _launch(self, run_id: str, seed: int, samples: int) -> asyncio.subprocess.Process:
+        await self._progress(run_id, "queued", "queued")
+        await asyncio.sleep(0)
+        if self._cancelled(run_id):
+            raise _RunCancelled
+        self.output_root.mkdir(parents=True, exist_ok=True)
+        command = await self._maybe_async_command(run_id, seed, samples)
+        root = self.output_root / run_id
+        with recovery.worker_lock(root, self.journal.path is not None) as (metadata, options):
+            if metadata:
+                self._tokens[run_id] = metadata["worker_token"]
+            await self._progress(run_id, "generating", "running", completed=0, total=samples, **metadata)
+            if self._cancelled(run_id):
                 raise _RunCancelled
-            await self._publish(
-                run_id,
-                kind="run_progress",
-                stage="generating",
-                status="running",
-                payload={"run_id": run_id, "completed": 0, "total": samples},
-            )
-            self.output_root.mkdir(parents=True, exist_ok=True)
-            command = list(await self._maybe_async_command(run_id, seed, samples))
+            if root.exists() or root.is_symlink():
+                raise RunInputError("Run directory already exists")
             process = await asyncio.create_subprocess_exec(
-                *command,
-                cwd=str(self.repo_root),
-                env=self._environment(),
-                stdout=asyncio.subprocess.PIPE,
-                stderr=asyncio.subprocess.PIPE,
+                *command, cwd=str(self.repo_root), env=self._environment(),
+                stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE, **options,
             )
-            self._processes[run_id] = process
-            # Cancel may arrive before the process handle exists; honour it now
-            # and make sure SIGTERM escalation is armed for stubborn children.
-            if self._closing or run_id in self._cancel_requested:
-                self._ensure_reaper(run_id)
+        self._processes[run_id] = process
+        if self._cancelled(run_id):
+            self._ensure_reaper(run_id)
+        return process
+
+    async def _stop(self, run_id: str, process: asyncio.subprocess.Process) -> bool:
+        if process.returncode is not None:
+            return True
+        reaper = self._reapers.get(run_id)
+        if reaper is not None:
+            await asyncio.shield(reaper)
+            return process.returncode is not None
+        if run_id not in self._unreaped:
+            try:
+                if await self._terminate_and_reap(process):
+                    return True
+            except Exception:
+                logger.exception("Worker shutdown failed for %s", run_id)
+            self._unreaped.add(run_id)
+        return False
+
+    async def _execute(self, run_id: str, seed: int, samples: int) -> None:
+        stage = "generating"
+        outcome, code, message = "completed", "", ""
+        try:
+            process = await self._launch(run_id, seed, samples)
+            self._communicating.add(run_id)
             try:
                 stdout, stderr = await asyncio.wait_for(process.communicate(), timeout=self.timeout_seconds)
-            except asyncio.TimeoutError:
-                reaped = await self._terminate_and_reap(process)
-                cancelled = self._closing or run_id in self._cancel_requested
-                if cancelled and reaped:
-                    # A cancel/close that raced the timeout is a cancellation.
-                    self._sync_run_terminal(
-                        run_id, "cancelled", error_code="run_cancelled",
-                        message="任务在超时竞态中被取消",
-                    )
-                    await self._finish(
-                        run_id,
-                        kind="run_cancelled",
-                        stage="control",
-                        status="cancelled",
-                        payload={"run_id": run_id, "process_reaped": True},
-                    )
-                    return
-                if cancelled and not reaped:
-                    self._unreaped.add(run_id)
-                    await self._finish(
-                        run_id,
-                        kind="run_failed",
-                        stage="control",
-                        status="failed",
-                        payload={
-                            "run_id": run_id,
-                            "error_code": "cancellation_failed",
-                            "message": "取消请求已发出，但子进程未能在限时内终止，可能仍在运行",
-                            "process_reaped": False,
-                        },
-                    )
-                    return
-                if reaped:
-                    self._sync_run_terminal(
-                        run_id, "failed", error_code="pipeline_timeout",
-                        message="任务超时，已终止子进程",
-                    )
-                    payload = {
-                        "run_id": run_id,
-                        "error_code": "pipeline_timeout",
-                        "message": "任务超时，已终止子进程",
-                        "process_reaped": True,
-                    }
-                else:
-                    self._unreaped.add(run_id)
-                    payload = {
-                        "run_id": run_id,
-                        "error_code": "pipeline_timeout_unreaped",
-                        "message": "任务超时，子进程未能在限时内终止",
-                        "process_reaped": False,
-                    }
-                await self._finish(
-                    run_id, kind="run_failed", stage="generating", status="failed", payload=payload
-                )
-                return
-
-            exit_code = process.returncode
-            cancelled = self._closing or run_id in self._cancel_requested
-            # A Run that genuinely recorded completion wins over a late cancel:
-            # the child already wrote a completed manifest/status before exiting.
-            if self._run_manifest_state(run_id) == "completed":
-                run_dir = self.output_root / run_id
-                await self._finish(
-                    run_id,
-                    kind="run_completed",
-                    stage="completed",
-                    status="completed",
-                    payload={
-                        "run_id": run_id,
-                        "run_dir": str(run_dir),
-                        "completed": samples,
-                        "total": samples,
-                    },
-                )
-                return
-            if cancelled:
-                raise _RunCancelled
-            if exit_code != 0:
-                message = self._tail((stderr or b"").decode("utf-8", "replace"))
+            finally:
+                self._communicating.discard(run_id)
+            if process.returncode != 0:
+                outcome, code = "failed", "pipeline_failed"
+                message = self._tail(stderr.decode("utf-8", "replace"))
                 if not message:
-                    message = self._tail((stdout or b"").decode("utf-8", "replace"))
-                if not message:
-                    message = f"pipeline 退出码 {process.returncode}"
-                self._sync_run_terminal(
-                    run_id, "failed", error_code="pipeline_failed", message=message
-                )
-                await self._finish(
-                    run_id,
-                    kind="run_failed",
-                    stage="generating",
-                    status="failed",
-                    payload={"run_id": run_id, "error_code": "pipeline_failed", "message": message},
-                )
-                return
-            run_dir = self.output_root / run_id
-            await self._finish(
-                run_id,
-                kind="run_completed",
-                stage="completed",
-                status="completed",
-                payload={
-                    "run_id": run_id,
-                    "run_dir": str(run_dir),
-                    "completed": samples,
-                    "total": samples,
-                },
-            )
-        except asyncio.CancelledError:
-            await self._handle_cancelled(run_id)
-            raise
-        except _RunCancelled:
-            await self._handle_cancelled(run_id)
-        except Exception as exception:  # noqa: BLE001 - surface any launch/IO failure
-            await self._finish(
-                run_id,
-                kind="run_failed",
-                stage="orchestrator",
-                status="failed",
-                payload={
-                    "run_id": run_id,
-                    "error_code": "orchestrator_error",
-                    "message": str(exception)[:1000],
-                },
-            )
-        finally:
-            process = self._processes.get(run_id)
-            if process is not None and process.returncode is None:
-                try:
-                    await self._terminate_and_reap(process)
-                except Exception:
-                    pass
+                    message = self._tail(stdout.decode("utf-8", "replace"))
+                message = message or f"pipeline 退出码 {process.returncode}"
+        except asyncio.TimeoutError:
+            outcome, code, message = "failed", "pipeline_timeout", "任务超时，已终止子进程"
+        except (asyncio.CancelledError, _RunCancelled):
+            self._cancel_requested.add(run_id)
+        except Exception as exc:
+            stage, outcome, code, message = "orchestrator", "failed", "orchestrator_error", str(exc)[:1000]
 
-    async def _handle_cancelled(self, run_id: str) -> None:
-        """Publish the honest outcome of a cancellation request.
-
-        A cancelled terminal is only emitted once the child is confirmed gone;
-        otherwise the run is reported as failed with ``cancellation_failed`` so
-        the UI cannot claim it stopped when it may still be running.
-        """
         process = self._processes.get(run_id)
-        reaped = True if process is None else await self._terminate_and_reap(process)
+        reaped = process is None or await self._stop(run_id, process)
+        if self._cancelled(run_id):
+            stage, outcome, code, message = "control", "cancelled", "", ""
         if not reaped:
-            self._unreaped.add(run_id)
-            await self._finish(
-                run_id,
-                kind="run_failed",
-                stage="control",
-                status="failed",
-                payload={
-                    "run_id": run_id,
-                    "error_code": "cancellation_failed",
-                    "message": "取消请求已发出，但子进程未能在限时内终止，可能仍在运行",
-                    "process_reaped": False,
-                },
-            )
-            return
-        self._sync_run_terminal(
-            run_id, "cancelled", error_code="run_cancelled", message="用户取消"
-        )
-        await self._finish(
-            run_id,
-            kind="run_cancelled",
-            stage="control",
-            status="cancelled",
-            payload={"run_id": run_id, "process_reaped": True},
-        )
+            code = "cancellation_failed" if outcome == "cancelled" else f"{code}_unreaped"
+            outcome, message = "failed", "未能确认子进程退出，任务可能仍在运行"
+        result = {"state": outcome, "error_code": code, "message": message}
+        if process is not None and reaped:
+            try:
+                result = resolve_after_exit(self.output_root / run_id, outcome, error_code=code, message=message)
+            except (ValueError, OSError) as exc:
+                stage = "validation"
+                result = {"state": "failed", "error_code": "invalid_run", "message": str(exc)}
+        counts = {"completed": samples, "total": samples} if result["state"] == "completed" else {}
+        await self._terminal_event(run_id, result, stage, process_reaped=reaped, **counts)
 
     async def _maybe_async_command(self, run_id: str, seed: int, samples: int) -> list[str]:
         result = self._command_factory(run_id, seed, samples)

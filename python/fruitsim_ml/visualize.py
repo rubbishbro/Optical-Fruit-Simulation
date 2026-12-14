@@ -2,60 +2,32 @@
 
 from __future__ import annotations
 
-import csv
 import json
 from pathlib import Path
 from typing import Any
 
 import numpy as np
 
-from fruitsim_pipeline.contracts import validate_run_directory
-
-
-def _read_csv(path: Path) -> list[dict[str, str]]:
-    with path.open(newline="", encoding="utf-8") as stream:
-        return list(csv.DictReader(stream))
-
-
-def _load_run(run_dir: Path) -> tuple[list[dict[str, str]], list[dict[str, str]], dict[str, Any]]:
-    root = Path(run_dir).resolve()
-    validate_run_directory(root)
-    samples = _read_csv(root / "data" / "samples.csv")
-    spectra = _read_csv(root / "data" / "spectra.csv")
-    manifest = json.loads((root / "manifest.json").read_text(encoding="utf-8"))
-    if not samples or not spectra:
-        raise ValueError("Run must contain non-empty samples.csv and spectra.csv")
-    return samples, spectra, manifest
-
-
-def _matrix(spectra: list[dict[str, str]], field: str) -> tuple[list[str], np.ndarray, np.ndarray]:
-    sample_ids = sorted({row["sample_id"] for row in spectra})
-    wavelengths = sorted({float(row["wavelength_nm"]) for row in spectra})
-    sample_index = {value: index for index, value in enumerate(sample_ids)}
-    wavelength_index = {value: index for index, value in enumerate(wavelengths)}
-    values = np.full((len(sample_ids), len(wavelengths)), np.nan, dtype=float)
-    for row in spectra:
-        values[sample_index[row["sample_id"]], wavelength_index[float(row["wavelength_nm"])] ] = float(row[field])
-    if np.isnan(values).any():
-        raise ValueError(f"spectra.csv has an incomplete grid for {field}")
-    return sample_ids, np.asarray(wavelengths), values
+from .run_spectra import load_spectrum
+from .workflow_types import SpectrumSet
 
 
 def _save_figure(figure: Any, path: Path) -> None:
     figure.savefig(path, dpi=150, bbox_inches="tight")
-    figure.clf()
+    from matplotlib import pyplot as plt
+    plt.close(figure)
 
 
 def _build_physical_visualizations(
-    root: Path, output: Path, spectra: list[dict[str, str]], manifest: dict[str, Any], plt: Any
+    output: Path, spectrum: SpectrumSet, plt: Any
 ) -> Path:
-    wavelengths = np.asarray([float(row["wavelength_nm"]) for row in spectra])
-    detected = np.asarray([float(row["detected_reflectance"]) for row in spectra])
-    depth = np.asarray([float(row["detected_penetration_mean_mm"]) for row in spectra])
-    flesh_fraction = np.asarray([float(row["flesh_path_fraction"]) for row in spectra])
-    summary_path = root / "simulation" / "cpp" / "summary.csv"
-    summary = _read_csv(summary_path)
-    accepted_counts = np.asarray([int(row["detected_photon_count"]) for row in summary])
+    wavelengths = spectrum.wavelengths
+    detected = spectrum.X[0]
+    manifest = spectrum.metadata
+    diagnostics = spectrum.display_metadata
+    depth = diagnostics["detected_penetration_mean_mm"]
+    flesh_fraction = diagnostics["flesh_path_fraction"]
+    accepted_counts = diagnostics["detected_photon_count"]
     figures: list[dict[str, Any]] = []
 
     figure, axis = plt.subplots(figsize=(10, 3.2))
@@ -77,12 +49,12 @@ def _build_physical_visualizations(
     figure, axis = plt.subplots(figsize=(8, 4.8))
     count_axis = axis.twinx()
     count_axis.bar(wavelengths, accepted_counts, width=44, alpha=0.22, color="#f28e2b",
-                   label="Accepted photon count")
+                   label="Accepted contributions")
     axis.plot(wavelengths, detected, marker="o", linewidth=2.0, color="#1f77b4",
               label="Detected reflectance")
     axis.set(title="Detector response with sampling support", xlabel="Wavelength (nm)",
              ylabel="Detected reflectance (weight / launched photon)")
-    count_axis.set_ylabel("Accepted photon count")
+    count_axis.set_ylabel("Accepted contributions")
     count_axis.set_ylim(bottom=0)
     count_axis.locator_params(axis="y", integer=True)
     axis.grid(alpha=0.25)
@@ -111,7 +83,7 @@ def _build_physical_visualizations(
     _save_figure(figure, path)
     figures.append({"id": "detector_path_statistics", "path": path.name, "kind": "line_plot"})
 
-    residuals = np.asarray([float(row["energy_residual"]) for row in summary])
+    residuals = diagnostics["energy_residual"]
     figure, axis = plt.subplots(figsize=(8, 3.8))
     axis.axhline(0.0, color="black", linewidth=0.8)
     axis.plot(wavelengths, residuals, marker="o", color="#b23a48")
@@ -125,6 +97,9 @@ def _build_physical_visualizations(
         "schema_version": 1,
         "run_id": manifest["run_id"],
         "source_type": manifest["source_type"],
+        "quantity": manifest["quantity"],
+        "unit": manifest["unit"],
+        "target_status": manifest["target_status"],
         "warning": "Synthetic physics visualization; not valid for real apple SSC prediction.",
         "sample_count": 1,
         "wavelength_count": len(wavelengths),
@@ -133,7 +108,31 @@ def _build_physical_visualizations(
     return output
 
 
-def build_visualizations(run_dir: Path, output_dir: Path | None = None) -> Path:
+def _plot_channel(output: Path, spectrum: SpectrumSet, plt: Any) -> Path:
+    """A label-independent view, including one-sample and one-wavelength data."""
+    meta = spectrum.metadata
+    figure, axis = plt.subplots(figsize=(9, 4.5))
+    for sample, measurement, values in zip(spectrum.sample_ids, meta["measurement_ids"], spectrum.X):
+        label = sample if sample == measurement else f"{sample} / {measurement}"
+        axis.plot(spectrum.wavelengths, values, marker="o", markersize=3, label=label)
+    if len(spectrum.sample_ids) <= 8:
+        axis.legend()
+    axis.set(xlabel="Wavelength (nm)", ylabel=f"{meta['quantity']} ({meta['unit']})",
+             title=f"{meta['dataset_id']} · {meta['source_type']}")
+    axis.grid(alpha=0.2)
+    _save_figure(figure, output / "spectra_overview.png")
+    report = {key: meta[key] for key in ("run_id", "dataset_id", "source_type", "quantity", "unit",
+                                         "tissue", "target_status", "measurement_ids")}
+    report.update(schema_version=1, sample_count=len(spectrum.sample_ids),
+                  wavelength_count=len(spectrum.wavelengths), sample_ids=spectrum.sample_ids,
+                  figures=[{"id": "spectra_overview", "path": "spectra_overview.png", "kind": "line_plot"}])
+    (output / "visualization_manifest.json").write_text(
+        json.dumps(report, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    return output
+
+
+def build_visualizations(run_dir: Path, output_dir: Path | None = None, *,
+                         quantity: str | None = None, tissue: str | None = None) -> Path:
     """Write the standard WP4 figure set and a machine-readable figure manifest."""
     import matplotlib
 
@@ -142,15 +141,17 @@ def build_visualizations(run_dir: Path, output_dir: Path | None = None) -> Path:
     from sklearn.decomposition import PCA
 
     root = Path(run_dir).resolve()
-    samples, spectra, manifest = _load_run(root)
+    detector_view = quantity in (None, "detector_reflectance")
+    data = load_spectrum(root, quantity=quantity, tissue=tissue, diagnostics=detector_view)
+    manifest = data.metadata
     output = Path(output_dir).resolve() if output_dir else root / "visualizations"
     output.mkdir(parents=True, exist_ok=True)
-    if "detected_reflectance" in spectra[0]:
-        return _build_physical_visualizations(root, output, spectra, manifest, plt)
-    sample_ids, wavelengths, reflectance = _matrix(spectra, "reflectance")
-    _, _, absorption = _matrix(spectra, "mu_a")
-    proxy_by_id = {row["sample_id"]: float(row["synthetic_ssc_proxy"]) for row in samples}
-    proxy = np.asarray([proxy_by_id[sample_id] for sample_id in sample_ids], dtype=float)
+    if manifest["quantity"] == "detector_reflectance":
+        return _build_physical_visualizations(output, data, plt)
+    if (manifest["quantity"] != "synthetic_reflectance" or data.y is None
+            or min(data.X.shape) < 2 or not np.std(data.y) or not np.any(data.X.std(axis=0))):
+        return _plot_channel(output, data, plt)
+    sample_ids, wavelengths, reflectance, proxy = data.sample_ids, data.wavelengths, data.X, data.y
 
     figures: list[dict[str, Any]] = []
     figure = plt.figure(figsize=(12, 3.2))
@@ -220,6 +221,9 @@ def build_visualizations(run_dir: Path, output_dir: Path | None = None) -> Path:
         "schema_version": 1,
         "run_id": manifest["run_id"],
         "source_type": manifest["source_type"],
+        "quantity": manifest["quantity"],
+        "unit": manifest["unit"],
+        "target_status": manifest["target_status"],
         "warning": "Synthetic visualization; not valid for real apple SSC prediction.",
         "sample_count": len(sample_ids),
         "wavelength_count": len(wavelengths),

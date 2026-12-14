@@ -1,4 +1,5 @@
 add_library(fruitsim_geometry
+    geometry.cpp
     layered_sphere.cpp
     mesh_geometry.cpp
     statistical_fuji_shape.cpp

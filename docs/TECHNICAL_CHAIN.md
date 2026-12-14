@@ -103,10 +103,9 @@ CSV。validator 检查 foreign keys、重复点、实际 wavelength grid、单�
 其他 IAD 设置缺失不会使实验表失效，因为它们不是默认的实验观测字段。所有单位转换必须由
 显式 ingest mapping 负责并记录 provenance。
 
-当前为下一阶段 ML 预留的 feature modalities 是：
-`reflectance`、`transmittance`、`mu_a`、`mu_s_prime`、`rt_combined`、`bop_combined`；
-targets 是 `ssc_brix` 和 `firmness_n`。训练器本次仍保持 schema v1 行为，未将这些 modality
-接入 synthetic demo。
+Python 工作流可直接按通道和组织读取 v2 规范表。支持反射率、透射率、吸收和约化散射。
+有完整 ssc_brix 标签及足够分组时可进入监督训练。多通道融合与硬度回归仍未接入。
+旧版 train 命令继续使用 v1 长表。详见 [Python 分析链路](refactor/06-python-analysis.md)。
 
 ### 2.3 输出协议
 
@@ -121,7 +120,9 @@ targets 是 `ssc_brix` 和 `firmness_n`。训练器本次仍保持 schema v1 行
 | `performance.csv` | 后端、波长数、总光子数、耗时与 photons/s |
 | `absorption_grid.csv` | 三维网格内沉积的吸收权重；当前不是严格定义的 fluence |
 | `trajectories.csv` | 有上限的调试光子轨迹 |
-| `manifest.json` | 配置、后端、运行时、设备、精度和 synthetic/experimental 溯源 |
+| `detector_rays.csv` | CPU 按探测贡献抽样并重放的路径 |
+| `effective_config.json` | CLI 可重放的实际输入，包括材料和世界坐标几何 |
+| `manifest.json` | 快照 SHA-256、完成状态、计划与实际计数、构建和运行信息 |
 
 能量残差使用 `1 - R - T - sum(A_layer) - discarded`。接受的验证算例要求
 `boundary_failures` 和 `max_event_terminations` 为零。
@@ -136,11 +137,11 @@ targets 是 `ssc_brix` 和 `firmness_n`。训练器本次仍保持 schema v1 行
 
 - [`src/geometry/layered_sphere.cpp`](../src/geometry/layered_sphere.cpp) 实现由内到外排序的
   同心球组织，查询当前位置组织、相邻界面距离、法线及界面两侧介质。
-- [`src/transport/monte_carlo.cpp`](../src/transport/monte_carlo.cpp) 实现 pencil、Gaussian 和正式
-  ring source。Gaussian 横向位置由 Box–Muller 采样；零宽 ring 均匀采样方位角；有限宽 ring
-  将 `ring_width_mm` 解释为名义半径两侧的总径向宽度，并以
-  `r=sqrt(r_inner²+xi(r_outer²-r_inner²))` 在 annulus 面积上均匀采样。ring 可使用固定方向或
-  `aim_at` 规则逐光子朝向目标点。
+- [`src/transport/source.cpp`](../src/transport/source.cpp) 采样 CPU 光源。铅笔束直接使用给定位置和归一化方向，
+  不消耗随机数。高斯束用 Box–Muller 方法，先抽半径、再抽方位角。环形光源先抽方位角，
+  仅在环宽大于零时额外抽取半径。`ring_width_mm` 是名义半径两侧的总径向宽度，
+  按 `r=sqrt(r_inner²+xi(r_outer²-r_inner²))` 在圆环面积上均匀采样。
+  环形光源可以使用固定方向，或通过 `aim_at` 从每个采样位置指向目标。
 - [`src/core/random.cpp`](../src/core/random.cpp) 实现项目内的 Philox4x32-10 计数型随机流。
   key 由 seed 和波长派生，counter 以 photon ID 为独立流并按抽样次序推进。因此线程调度和
   CPU 线程数不会改变单光子的随机序列。代码采用 Philox 思路和公开常数，没有链接或复制
@@ -151,7 +152,7 @@ targets 是 `ssc_brix` 和 `firmness_n`。训练器本次仍保持 schema v1 行
 CPU 金标准位于 [`src/transport/monte_carlo.cpp`](../src/transport/monte_carlo.cpp)，
 CUDA 对应实现在 [`src/cuda/cuda_backend.cu`](../src/cuda/cuda_backend.cu)：
 
-1. 从 pencil/Gaussian/ring source 发射，在空气中求与苹果外球的首次交点。
+1. 从 pencil/Gaussian/ring source 发射，在外部介质中求与样品外表面的首次交点。
 2. 空气—苹果入射面的镜面反射使用确定性权重分裂：`R_specular` 计入反射，其余权重折射入射。
 3. 采样无量纲光学深度 `tau=-ln(xi)`，在当前组织内换算距离 `s=tau/(mu_a+mu_s)`。
 4. 若先遇到组织界面，则扣除已经走过的光学深度，在新组织中继续使用剩余 `tau`。
@@ -160,9 +161,9 @@ CUDA 对应实现在 [`src/cuda/cuda_backend.cu`](../src/cuda/cuda_backend.cu)�
 7. 界面处根据 Snell 定律判断折射/全反射，以非偏振 Fresnel
    `R=(R_s+R_p)/2` 随机选择反射或折射。
 8. 权重低于阈值后执行 Russian roulette。事件数达到上限时记入诊断而不静默吞掉光子。
-9. 每段实际组织传播距离按 region index 累计；最大深度由 geometry 定义为沿路径各点的
+9. 每段实际组织传播距离按 region index 累计；球体最大深度取沿路径各点的
    `outer_radius-|point-center|` 最大值；每条直线传播段会检查离球心最近的段内点，而非只检查
-   事件端点，因此无碰撞直穿也不会漏记。该定义与单个 ring photon 的入射方向无关。
+   事件端点，因此无碰撞直穿也不会漏记。CPU 网格则在每段含两端的九个位置采样径向深度。
 10. 光子离开外表面后，按该光子的入射轴分类为反射或透射，并记录原有径向响应。
 11. 对反射逃逸分量执行 detector 几何筛选；这一步不消耗随机数且不从 R/T/A 中扣除权重。
 
@@ -174,7 +175,9 @@ CUDA 对应实现在 [`src/cuda/cuda_backend.cu`](../src/cuda/cuda_backend.cu)�
 - 每层吸收、R/T、径向响应、穿透深度直方图及可选三维吸收网格均累计光子权重。
 - 深度 P50/P90 是直方图分箱中点近似，不是保存全部光子深度后的精确分位数。
 - 标准误来自固定 photon batch 的 R/T 样本；只有一个 batch 时无法估计 batch 间方差，当前返回 0。
-- 抽样轨迹只用于诊断和 GUI，不应参与统计推断。
+- 抽样轨迹只用于诊断和 GUI。两张轨迹表中的 `detector_accepted` 都表示最终接收状态，
+  `detector_accepted_at_event` 表示记录时状态。入口反射与返回光按两次贡献分别计数。
+- CPU 与 CUDA 在主机端共用 `src/runtime/statistics.cpp`。各后端仍负责按自身精度和顺序归并。
 
 中央 detector 是一个平面圆盘，`axis` 从 detector 指向样品。逃逸光线首先与 detector 平面
 求交，交点必须在 `radius_mm` 内，同时传播方向必须落在 `-axis` 周围的 acceptance cone 中。
@@ -267,8 +270,8 @@ RF 树数/深度由内层 `GridSearchCV` 选择。
 
 训练输出 `R²`、Pearson `r_p`、RMSEC、RMSECV、RMSEP、MAE、bias 和 RPD，并写出
 `model_manifest.json`、`pipeline.joblib`、`metrics.json`、`predictions.csv`、`cv_folds.csv` 和
-`feature_schema.json`。当前 `cv_folds.csv` 实际记录外层 calibration/validation 分配，并未保存
-GridSearchCV 的每个内层折；文件名保留是为了接口兼容，后续需补充完整折记录。
+`feature_schema.json`。排行榜与导出模型均按校准集 RMSECV 选择。
+`cv_folds.csv` 保留外层分配，新增的 `cv_fold` 记录内层验证折编号，外层留出行标记为 −1。
 
 代码会拒绝把非纯实验数据或未确认外部验证的模型标记为 `experiment_calibrated`。当前还没有
 独立的 prediction/inference 命令，也没有在加载 artifact 时完整执行 schema、单位、波长轴、

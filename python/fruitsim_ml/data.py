@@ -17,14 +17,37 @@ REQUIRED_COLUMNS = {
 }
 
 
+def read_dataset(path: Path) -> pd.DataFrame:
+    return pd.read_csv(path, dtype={"sample_id": str, "batch_id": str, "dataset_id": str})
+
+
+def check_sample_labels(frame: pd.DataFrame) -> None:
+    """The legacy long format repeats exactly one label and batch per sample."""
+    if frame.empty:
+        raise ValueError("Empty training dataset")
+    for column in ("sample_id", "batch_id"):
+        if frame[column].isna().any() or frame[column].astype(str).str.strip().eq("").any():
+            raise ValueError(f"Missing {column}")
+    if not np.isfinite(frame["ssc_brix"].to_numpy(dtype=float)).all():
+        raise ValueError("Missing or non-finite ssc_brix")
+    for column in ("batch_id", "ssc_brix"):
+        counts = frame.groupby("sample_id")[column].nunique()
+        if (counts > 1).any():
+            raise ValueError(f"Conflicting {column} for sample {counts[counts > 1].index[0]}")
+
+
 def validate_dataset(path: Path) -> dict[str, object]:
-    frame = pd.read_csv(path)
+    frame = read_dataset(path)
     missing = sorted(REQUIRED_COLUMNS - set(frame.columns))
     if missing:
         raise ValueError(f"Dataset is missing required columns: {missing}")
     numeric = ["wavelength_nm", "mu_a_mm_inv", "mu_s_prime_mm_inv", "g", "refractive_index", "ssc_brix"]
-    if frame[numeric].isna().any().any():
-        raise ValueError("Dataset contains missing numeric optical or SSC values")
+    check_sample_labels(frame)
+    for field in ("dataset_id", "source_type", "tissue"):
+        if frame[field].isna().any() or frame[field].nunique() != 1:
+            raise ValueError(f"Training requires a single {field}")
+    if not np.isfinite(frame[numeric].to_numpy(dtype=float)).all() or (frame.wavelength_nm <= 0).any():
+        raise ValueError("Expected finite optical and SSC values and positive wavelengths")
     if (frame[["mu_a_mm_inv", "mu_s_prime_mm_inv"]] < 0.0).any().any():
         raise ValueError("Optical coefficients must be non-negative")
     if ((frame["g"] < -1.0) | (frame["g"] >= 1.0)).any():
@@ -33,10 +56,8 @@ def validate_dataset(path: Path) -> dict[str, object]:
     if duplicate.any():
         raise ValueError("Dataset has duplicate sample/tissue/wavelength rows")
     wavelength_counts = frame.groupby(["sample_id", "tissue"])["wavelength_nm"].nunique()
-    if wavelength_counts.nunique() != 1:
+    if (wavelength_counts != frame["wavelength_nm"].nunique()).any():
         raise ValueError("Samples do not share a complete common wavelength grid")
-    if frame[["sample_id", "batch_id"]].astype(str).apply(lambda column: column.str.len().eq(0)).any().any():
-        raise ValueError("sample_id and batch_id must be non-empty")
     return {
         "schema_version": 1,
         "rows": int(len(frame)),

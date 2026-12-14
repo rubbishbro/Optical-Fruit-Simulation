@@ -20,7 +20,7 @@ from sklearn.preprocessing import FunctionTransformer, StandardScaler
 from sklearn.svm import SVR
 
 from . import __version__
-from .data import WARNING, validate_dataset
+from .data import WARNING, read_dataset, validate_dataset
 from .features import build_feature_matrix
 from .preprocessing import savgol_derivative, savgol_smooth, snv
 
@@ -75,16 +75,20 @@ def _metrics(y_true: np.ndarray, prediction: np.ndarray) -> dict[str, float]:
 
 
 def _one_run(task: dict) -> dict:
-    frame = pd.read_csv(task["dataset"])
+    frame = read_dataset(task["dataset"])
     x, y, groups, sample_ids, feature_names = build_feature_matrix(frame, task["feature_set"])
     seed = task["seed"]
     if task["validation_mode"] == "paper_compatible":
         train_idx, test_idx = train_test_split(
             np.arange(len(y)), test_size=0.25, random_state=seed
         )
+        if len(train_idx) < 5:
+            raise ValueError("Random 5-fold CV needs at least five calibration samples")
         cv = KFold(n_splits=5, shuffle=True, random_state=seed)
         fit_groups = None
     elif task["validation_mode"] == "research":
+        if len(np.unique(groups)) < 3:
+            raise ValueError("Grouped training requires at least three batches")
         splitter = GroupShuffleSplit(n_splits=1, test_size=0.25, random_state=seed)
         train_idx, test_idx = next(splitter.split(x, y, groups))
         unique_groups = np.unique(groups[train_idx])
@@ -93,18 +97,27 @@ def _one_run(task: dict) -> dict:
     else:
         raise ValueError(f"Unknown validation mode: {task['validation_mode']}")
 
+    splits = list(cv.split(x[train_idx], y[train_idx], fit_groups))
+    smallest = min(len(train) for train, _ in splits)
+    if smallest < 2 or len(test_idx) < 2:
+        raise ValueError("Need at least two samples in each training fold and in the holdout")
     estimator, grid = _model(task["model"], seed)
+    if task["model"] == "plsr":
+        width = min(np.count_nonzero(np.var(x[train_idx[train]], axis=0)) for train, _ in splits)
+        limit = min(width, smallest - 1)
+        if limit < 1:
+            raise ValueError("No variable features for PLSR")
+        grid["model__n_components"] = [n for n in grid["model__n_components"] if n <= limit] or [1]
     pipeline = Pipeline([
         ("preprocess", _preprocessor(task["preprocessing"])),
         ("variance", VarianceThreshold()),
         ("model", estimator),
     ])
     search = GridSearchCV(
-        pipeline, grid or [{}], scoring="neg_root_mean_squared_error", cv=cv,
+        pipeline, grid or [{}], scoring="neg_root_mean_squared_error", cv=splits,
         n_jobs=1, refit=True, error_score="raise"
     )
-    fit_kwargs = {"groups": fit_groups} if fit_groups is not None else {}
-    search.fit(x[train_idx], y[train_idx], **fit_kwargs)
+    search.fit(x[train_idx], y[train_idx])
     train_prediction = np.asarray(search.predict(x[train_idx])).reshape(-1)
     test_prediction = np.asarray(search.predict(x[test_idx])).reshape(-1)
     train_metrics = _metrics(y[train_idx], train_prediction)
@@ -120,7 +133,11 @@ def _one_run(task: dict) -> dict:
         "model": task["model"],
     })
     predictions.to_csv(run_dir / "predictions.csv", index=False)
+    fold_ids = np.full(len(y), -1)
+    for number, (_, valid) in enumerate(splits):
+        fold_ids[train_idx[valid]] = number
     assignments = pd.DataFrame({
+        "cv_fold": fold_ids,
         "sample_id": sample_ids,
         "set": np.where(np.isin(np.arange(len(y)), test_idx), "validation", "calibration"),
         "batch_id": groups,
@@ -140,6 +157,13 @@ def _one_run(task: dict) -> dict:
         "schema_version": 1, "features": feature_names, "target": "ssc_brix", "units": "degree Brix"
     }, indent=2), encoding="utf-8")
     return result
+
+
+def rank_by_cv(results: list[dict]) -> list[dict]:
+    """Validation metrics are only reported. Tie breaks ignore job completion order."""
+    if not results or not all(math.isfinite(r["rmsecv"]) for r in results):
+        raise ValueError("Model selection requires finite calibration CV scores")
+    return sorted(results, key=lambda row: (row["rmsecv"], row["run_id"]))
 
 
 def train_from_config(config_path: Path) -> Path:
@@ -180,18 +204,21 @@ def train_from_config(config_path: Path) -> Path:
             result = future.result()
             results.append(result)
             emit("progress", completed=completed, total=len(tasks), run_id=result["run_id"])
-    leaderboard = pd.DataFrame(results).sort_values(["rmsep", "validation_r2"], ascending=[True, False])
+    results = rank_by_cv(results)
+    leaderboard = pd.DataFrame(results)
     leaderboard.to_csv(output / "leaderboard.csv", index=False)
-    best = results[int(np.argmin([result["rmsep"] for result in results]))]
+    best = results[0]
     shutil.copy2(output / "runs" / best["run_id"] / "pipeline.joblib", output / "pipeline.joblib")
     all_predictions = pd.concat([
-        pd.read_csv(output / "runs" / result["run_id"] / "predictions.csv") for result in results
+        pd.read_csv(output / "runs" / result["run_id"] / "predictions.csv", dtype={"sample_id": str}) for result in results
     ], ignore_index=True)
     all_predictions.to_csv(output / "predictions.csv", index=False)
     manifest = {
         "schema_version": 1, "software": "fruitsim_ml", "software_version": __version__,
         "dataset": str(dataset), "dataset_report": dataset_report,
         "source_type": source_type, "best_run": best["run_id"],
+        "model_selection_metric": "calibration_rmsecv",
+        "target_origin": "measured" if source_type == "experimental" else "demonstration",
         "validation_mode": config.get("validation_mode", "paper_compatible"),
         "model_status": requested_status, "warning": warning,
         "models_are_real_world_valid": requested_status == "experiment_calibrated",

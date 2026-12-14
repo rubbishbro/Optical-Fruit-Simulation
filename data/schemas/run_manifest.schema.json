@@ -27,6 +27,7 @@
     "parent_run_id": {"type": ["string", "null"]},
     "created_at": {"type": "string", "minLength": 1},
     "status": {"$ref": "run_status.schema.json#/definitions/state"},
+    "status_snapshot": {"$ref": "run_status.schema.json"},
     "source_type": {
       "enum": [
         "synthetic_math",

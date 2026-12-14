@@ -120,18 +120,19 @@ def main() -> int:
     figure.savefig(OUTPUT / "ml_prediction_scatter.png", dpi=150, bbox_inches="tight")
     plt.close(figure)
 
-    leaderboard = _read_csv(ML / "leaderboard.csv")[:8]
+    leaderboard = sorted(_read_csv(ML / "leaderboard.csv"),
+                         key=lambda row: (float(row["rmsecv"]), row["run_id"]))[:8]
     labels = [row["run_id"].replace("__", " · ") for row in reversed(leaderboard)]
-    rmsep = [float(row["rmsep"]) for row in reversed(leaderboard)]
+    rmsecv = [float(row["rmsecv"]) for row in reversed(leaderboard)]
     figure, axis = plt.subplots(figsize=(8.8, 5.2), facecolor="white")
-    bars = axis.barh(labels, rmsep, color="#557a95", edgecolor="#27465c", linewidth=0.55)
+    bars = axis.barh(labels, rmsecv, color="#557a95", edgecolor="#27465c", linewidth=0.55)
     bars[-1].set_color("#b45f38")
-    axis.set(title="Lowest validation error across candidate pipelines", xlabel="RMSEP (°Brix)")
-    axis.set_xlim(0, max(rmsep) * 1.18)
+    axis.set(title="Calibration cross-validation error across candidate pipelines", xlabel="RMSECV (°Brix)")
+    axis.set_xlim(0, max(rmsecv) * 1.18)
     axis.grid(axis="x", linewidth=0.6)
     axis.set_axisbelow(True)
-    for bar, value in zip(bars, rmsep):
-        axis.text(value + max(rmsep) * 0.015, bar.get_y() + bar.get_height() / 2,
+    for bar, value in zip(bars, rmsecv):
+        axis.text(value + max(rmsecv) * 0.015, bar.get_y() + bar.get_height() / 2,
                   f"{value:.3f}", va="center", fontsize=8.5, color="#202832")
     figure.tight_layout()
     figure.savefig(OUTPUT / "ml_model_comparison.png", dpi=150, bbox_inches="tight")

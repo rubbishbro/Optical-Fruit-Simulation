@@ -49,6 +49,7 @@ ALLOWED_ROLES = {
     "detector_spectrum",
     "detector_spectrum_table",
     "detector_path_statistics",
+    "detector_trajectories",
     "performance",
 }
 # Never leak request.json (contains output_dir) or internal logs through the API.
@@ -130,6 +131,8 @@ class RunsApi:
         state = status_doc.get("state")
         if not isinstance(state, str) or not state:
             raise RunsApiError(503, "run_unreadable", "run status is invalid")
+        if manifest.get("status") != state or manifest.get("status_snapshot", status_doc) != status_doc:
+            raise RunsApiError(503, "run_unreadable", "run status is awaiting recovery")
         return run_dir, manifest, status_doc, artifacts_doc
 
     # ------------------------------------------------------------- artifacts

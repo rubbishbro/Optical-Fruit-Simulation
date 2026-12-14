@@ -1,36 +1,21 @@
 #pragma once
 
-#include "fruitsim/ray.hpp"
+#include "fruitsim/geometry/boundary.hpp"
 
 #include <cstddef>
 #include <optional>
-#include <string>
 #include <vector>
 
 namespace fruitsim {
 
-constexpr int kExteriorRegion = -1;
-
-struct SphereLayer {
-    std::string name;
-    double outer_radius_mm = 0.0;
-};
-
-struct BoundaryHit {
-    double distance_mm = 0.0;
-    Vec3 position{};
-    Vec3 normal_from_current{};
-    int from_region = kExteriorRegion;
-    int to_region = kExteriorRegion;
-};
-
 class LayeredSphere {
 public:
-    LayeredSphere(Vec3 center, std::vector<SphereLayer> inner_to_outer);
+    LayeredSphere(Vec3 center, std::vector<double> radii_mm);
 
     [[nodiscard]] const Vec3& center() const { return center_; }
-    [[nodiscard]] const std::vector<SphereLayer>& layers() const { return layers_; }
-    [[nodiscard]] double outer_radius_mm() const { return layers_.back().outer_radius_mm; }
+    [[nodiscard]] std::size_t region_count() const { return radii_mm_.size(); }
+    [[nodiscard]] const std::vector<double>& radii_mm() const { return radii_mm_; }
+    [[nodiscard]] double outer_radius_mm() const { return radii_mm_.back(); }
     // Geometry-defined inward distance from the outer surface. Points outside
     // the domain report zero; the sphere center reports outer_radius_mm().
     [[nodiscard]] double depth_from_outer_surface(const Vec3& point) const;
@@ -47,7 +32,7 @@ private:
         const Ray& ray, double radius_mm, double epsilon_mm) const;
 
     Vec3 center_{};
-    std::vector<SphereLayer> layers_;
+    std::vector<double> radii_mm_;
 };
 
 } // namespace fruitsim

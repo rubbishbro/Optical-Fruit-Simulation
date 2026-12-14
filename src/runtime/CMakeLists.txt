@@ -1,4 +1,4 @@
-add_library(fruitsim_runtime cpu_backend.cpp)
+add_library(fruitsim_runtime cpu_backend.cpp statistics.cpp)
 add_library(fruitsim::runtime ALIAS fruitsim_runtime)
 target_compile_features(fruitsim_runtime PUBLIC cxx_std_17)
 target_include_directories(fruitsim_runtime PUBLIC ${PROJECT_SOURCE_DIR}/include)

@@ -4,6 +4,20 @@
 workflow for comparing SSC regression models. The bundled Golden Delicious configuration is
 synthetic and is **not valid for real SSC prediction**.
 
+## Interactive teaching studio
+
+See the [Studio guide](apps/fruitsim_studio/README.md) for the offline teaching page, read-only Run viewer and controlled CPU ring experiment. In a source checkout, run these commands from the repository root with Node 22 and Python 3.11 or later.
+
+```bash
+cd apps/fruitsim_studio
+npm ci
+npm run build
+npm test
+python3 serve.py
+```
+
+Visit [the local experiment desk](http://127.0.0.1:8080/) or open `static/index.html` offline. The release archive includes the prebuilt page and example Runs. The physical simulation has no measured sugar labels. The separate ML lessons use a synthetic target.
+
 ## Repository map
 
 Start with [`docs/architecture.md`](docs/architecture.md) for the directory responsibilities,
@@ -11,7 +25,16 @@ stable C++ interfaces, current geometry boundary, CLI/ML data flow and the parts
 planned rather than implemented. [`GUIDE.md`](docs/GUIDE.md) contains the full engineering guide and
 [`docs/TECHNICAL_CHAIN.md`](docs/TECHNICAL_CHAIN.md) contains the file-level physical chain.
 
+See the [P1 verification notes](docs/refactor/05-p1-verification.md) for the CPU/ML baseline,
+the physical Run reader, and the unsupported backend combinations.
+
+See the [Run recovery guide](docs/refactor/07-run-recovery.md) for Gateway restarts, event replay,
+and the `repair-status` command.
+
 ## Build and test
+
+The I/O library uses OpenSSL Crypto for SHA-256. Install its development headers
+(`libssl-dev` on Debian/Ubuntu or `openssl-devel` on Fedora) before configuring.
 
 ```bash
 cmake -S . -B build -DFRUITSIM_BUILD_TESTS=ON
@@ -46,7 +69,22 @@ statistical triangle mesh; the 3D GUI mesh viewport is still a subsequent stage.
 Outputs include `summary.csv`, radial `detectors.csv`, instrument `instrument.csv`, generic
 `instrument_regions.csv`, `performance.csv`, optional `absorption_grid.csv`, `trajectories.csv` and
 `manifest.json`. Use `--photons`, `--seed`, `--threads`
-and `--backend` for controlled overrides.
+and `--backend` for controlled overrides. Omit `--seed` to use the configured value.
+An explicit `--seed 0` selects zero. Use `validate --config FILE --backend cuda` to
+check feature compatibility without querying a device. CUDA currently rejects
+statistical meshes and detector-only trajectory sampling.
+
+Each completed run writes `effective_config.json` with the applied overrides and material
+properties. Mesh snapshots include both world-space surfaces. Check its SHA-256 against
+`manifest.json`, then use the snapshot as the CLI input to replay the experiment.
+
+```bash
+./build/apps/fruitsim_cli/fruitsim_cli run --config results/sphere_pencil/effective_config.json --output results/replay
+```
+
+Both trajectory tables report final acceptance in `detector_accepted` and the state at the
+recorded event in `detector_accepted_at_event`. Readers of older `detector_rays.csv` files
+should use the new event column to reproduce the previous interpretation.
 
 ## Ring illumination and central sensor
 
@@ -75,9 +113,10 @@ ring illumination -> layered skin/flesh transport -> surface escape
 weight and is never subtracted from R/T/A. Detected penetration/path statistics describe only light
 accepted by this instrument geometry and are not interchangeable with all-photon penetration depth.
 `detected_weight` is split into entry-surface `detected_specular_weight` and post-entry
-`detected_diffuse_weight`. Penetration is the maximum geometric inward depth
+`detected_diffuse_weight`. For layered spheres, penetration is the maximum geometric inward depth
 `outer_radius - |point-center|`, maximized over every full path segment rather than only event
-endpoints, and is not a projection on a photon-specific launch axis. Region path means
+endpoints, and is not a projection on a photon-specific launch axis.
+The CPU mesh path approximates radial depth at nine samples per segment, including both endpoints. Region path means
 are detector-arrival-weighted, with generic per-region output plus skin/flesh compatibility columns.
 All bundled instrument dimensions and optical properties are simulation assumptions, not calibrated
 hardware data.
@@ -85,6 +124,12 @@ hardware data.
 For reproducible CPU/CUDA throughput measurements, use `configs/bench_ring_detector.json` with
 `--photons 20000`, `100000`, and `1000000`. Each result records wavelength count, total photons,
 elapsed seconds and photons/s in `performance.csv` and `manifest.json`; no device runtime is assumed.
+
+## Read spectra and replay workflows
+
+See the [P4–P5 analysis guide](docs/refactor/06-python-analysis.md) for supported quantities,
+experimental v2 input, label checks, and CARS replay compatibility. Both `visualize-run` and
+`run-workflow` accept `--quantity` and `--tissue`. Physical runs can be plotted without labels.
 
 ## Generate data and compare SSC models
 

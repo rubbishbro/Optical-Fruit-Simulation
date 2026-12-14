@@ -1,0 +1,199 @@
+{
+  "schema_version": 1,
+  "session": {
+    "id": "golden_delicious_ring_sensor_demo",
+    "cultivar": "Golden Delicious",
+    "dataset_id": "synthetic_ring_instrument_v1",
+    "source_type": "synthetic",
+    "transport_mode": "scalar",
+    "photons_per_wavelength": 20000,
+    "seed": 20260819,
+    "threads": 0,
+    "batch_size": 1000,
+    "max_reduction_batches": 256,
+    "max_events": 100000,
+    "boundary_epsilon_mm": 1e-07,
+    "backend": "cpu",
+    "assumptions": [
+      "Instrument geometry is a simulation demo assumption, not a calibrated device",
+      "Two-layer 1 mm skin plus flesh sphere; no core is used in this demo",
+      "Optical coefficients, g=0.90, and refractive_index=1.36 are synthetic assumptions",
+      "Detector axis points from the detector toward the apple surface"
+    ]
+  },
+  "domain": {
+    "type": "layered_sphere",
+    "center_mm": [
+      0.0,
+      0.0,
+      0.0
+    ],
+    "exterior_refractive_index": 1.0,
+    "layers_inner_to_outer": [
+      {
+        "name": "flesh",
+        "outer_radius_mm": 39.0
+      },
+      {
+        "name": "skin",
+        "outer_radius_mm": 40.0
+      }
+    ]
+  },
+  "source": {
+    "type": "ring",
+    "center_mm": [
+      0.0,
+      0.0,
+      -45.0
+    ],
+    "plane_normal": [
+      0.0,
+      0.0,
+      1.0
+    ],
+    "ring_radius_mm": 5.0,
+    "ring_width_mm": 0.5,
+    "direction_mode": "aim_at",
+    "target_mm": [
+      0.0,
+      0.0,
+      0.0
+    ],
+    "spatial_sampling": "uniform_area"
+  },
+  "instrument": {
+    "detector": {
+      "enabled": true,
+      "type": "circular",
+      "center_mm": [
+        0.0,
+        0.0,
+        -40.2
+      ],
+      "axis": [
+        0.0,
+        0.0,
+        1.0
+      ],
+      "radius_mm": 1.0,
+      "numerical_aperture": 0.5
+    }
+  },
+  "roulette": {
+    "threshold": 0.0001,
+    "survival_probability": 0.1
+  },
+  "scoring": {
+    "radial_bins": 40,
+    "radial_max_mm": 40.0,
+    "grid_size": 0,
+    "depth_bins": 80,
+    "trajectory_limit": 4,
+    "detector_trajectory_limit": 4
+  },
+  "spectra": [
+    {
+      "wavelength_nm": 500,
+      "regions": {
+        "flesh": {
+          "mu_a_mm_inv": 0.036,
+          "mu_s_prime_mm_inv": 1.0,
+          "g": 0.9,
+          "refractive_index": 1.36
+        },
+        "skin": {
+          "mu_a_mm_inv": 0.06,
+          "mu_s_prime_mm_inv": 1.2,
+          "g": 0.9,
+          "refractive_index": 1.36
+        }
+      }
+    },
+    {
+      "wavelength_nm": 600,
+      "regions": {
+        "flesh": {
+          "mu_a_mm_inv": 0.025,
+          "mu_s_prime_mm_inv": 0.99,
+          "g": 0.9,
+          "refractive_index": 1.36
+        },
+        "skin": {
+          "mu_a_mm_inv": 0.044,
+          "mu_s_prime_mm_inv": 1.18,
+          "g": 0.9,
+          "refractive_index": 1.36
+        }
+      }
+    },
+    {
+      "wavelength_nm": 700,
+      "regions": {
+        "flesh": {
+          "mu_a_mm_inv": 0.027,
+          "mu_s_prime_mm_inv": 0.98,
+          "g": 0.9,
+          "refractive_index": 1.36
+        },
+        "skin": {
+          "mu_a_mm_inv": 0.052,
+          "mu_s_prime_mm_inv": 1.16,
+          "g": 0.9,
+          "refractive_index": 1.36
+        }
+      }
+    },
+    {
+      "wavelength_nm": 800,
+      "regions": {
+        "flesh": {
+          "mu_a_mm_inv": 0.017,
+          "mu_s_prime_mm_inv": 0.97,
+          "g": 0.9,
+          "refractive_index": 1.36
+        },
+        "skin": {
+          "mu_a_mm_inv": 0.033,
+          "mu_s_prime_mm_inv": 1.14,
+          "g": 0.9,
+          "refractive_index": 1.36
+        }
+      }
+    },
+    {
+      "wavelength_nm": 900,
+      "regions": {
+        "flesh": {
+          "mu_a_mm_inv": 0.018,
+          "mu_s_prime_mm_inv": 0.96,
+          "g": 0.9,
+          "refractive_index": 1.36
+        },
+        "skin": {
+          "mu_a_mm_inv": 0.034,
+          "mu_s_prime_mm_inv": 1.12,
+          "g": 0.9,
+          "refractive_index": 1.36
+        }
+      }
+    },
+    {
+      "wavelength_nm": 1000,
+      "regions": {
+        "flesh": {
+          "mu_a_mm_inv": 0.023,
+          "mu_s_prime_mm_inv": 0.95,
+          "g": 0.9,
+          "refractive_index": 1.36
+        },
+        "skin": {
+          "mu_a_mm_inv": 0.041,
+          "mu_s_prime_mm_inv": 1.1,
+          "g": 0.9,
+          "refractive_index": 1.36
+        }
+      }
+    }
+  ]
+}

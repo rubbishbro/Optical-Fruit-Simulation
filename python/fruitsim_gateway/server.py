@@ -83,9 +83,17 @@ class ProtocolHub:
     def __init__(self, journal: EventJournal) -> None:
         self.journal = journal
         self.handlers: dict[str, CommandHandler] = {}
+        self._on_commit: dict[str, Callable[[dict[str, Any]], None]] = {}
 
-    def register(self, name: str, handler: CommandHandler) -> None:
+    def register(
+        self, name: str, handler: CommandHandler, *,
+        on_commit: Callable[[dict[str, Any]], None] | None = None,
+    ) -> None:
         self.handlers[name] = handler
+        if on_commit is None:
+            self._on_commit.pop(name, None)
+        else:
+            self._on_commit[name] = on_commit
 
     def handle(self, command: dict[str, Any]) -> tuple[dict[str, Any], list[dict[str, Any]]]:
         validate_message(command)
@@ -100,20 +108,25 @@ class ProtocolHub:
             return ack, []
         try:
             result = handler(command) or {}
-            ack = make_ack(command_id, True)
-            self.journal.record_ack(ack)
-            event = self.journal.append_event(
-                run_id=command.get("run_id"),
-                kind=str(result.get("kind", "command_accepted")),
-                stage=str(result.get("stage", "control")),
-                status=str(result.get("status", "accepted")),
-                payload={"command_id": command_id, **dict(result.get("payload", {}))},
-            )
-            return ack, [event]
+            payload = {**result.get("payload", {}), "command_id": command_id}
         except Exception as exc:
             ack = make_ack(command_id, False, error={"code": "handler_error", "message": str(exc)[:500]})
             self.journal.record_ack(ack)
             return ack, []
+        # Persist the accepted command and its event together before scheduling work.
+        ack = make_ack(command_id, True)
+        event = self.journal.append_event(
+            run_id=payload.get("run_id") or command.get("run_id"),
+            kind=str(result.get("kind", "command_accepted")),
+            stage=str(result.get("stage", "control")),
+            status=str(result.get("status", "accepted")),
+            payload=payload,
+            ack=ack,
+        )
+        on_commit = self._on_commit.get(command["name"])
+        if on_commit is not None:
+            on_commit(payload)
+        return ack, [event]
 
 
 class _Client:

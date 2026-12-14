@@ -61,8 +61,14 @@ def validate_manifest(document: dict[str, Any]) -> None:
     run_id = _require_run_id(document.get("run_id"))
     _require(isinstance(document.get("created_at"), str) and document["created_at"],
              "manifest.created_at must be a non-empty string")
-    _require(document.get("status") in STATES, "manifest.status is not a supported state")
-    _require(document.get("source_type") in SOURCE_TYPES,
+    _require(isinstance(document.get("status"), str) and document["status"] in STATES,
+             "manifest.status is not a supported state")
+    if "status_snapshot" in document:
+        snapshot = document["status_snapshot"]
+        _require(isinstance(snapshot, dict), "manifest.status_snapshot must be an object")
+        validate_status(snapshot, run_id)
+        _require(snapshot["state"] == document["status"], "manifest.status_snapshot state mismatch")
+    _require(isinstance(document.get("source_type"), str) and document["source_type"] in SOURCE_TYPES,
              "manifest.source_type is not supported")
     _require(isinstance(document.get("generator_version"), str)
              and document["generator_version"],
@@ -73,11 +79,12 @@ def validate_manifest(document: dict[str, Any]) -> None:
     _require(isinstance(document.get("seed"), int) and document["seed"] >= 0,
              "manifest.seed must be a non-negative integer")
     _require(isinstance(document.get("software"), dict), "manifest.software must be an object")
-    _require(document.get("backend") in BACKENDS, "manifest.backend is not supported")
+    _require(isinstance(document.get("backend"), str) and document["backend"] in BACKENDS,
+             "manifest.backend is not supported")
     _validate_coordinate_system(document.get("coordinate_system"))
     _require(isinstance(document.get("data_status"), str) and document["data_status"],
              "manifest.data_status must be non-empty")
-    _require(document.get("model_status") in MODEL_STATUSES,
+    _require(isinstance(document.get("model_status"), str) and document["model_status"] in MODEL_STATUSES,
              "manifest.model_status is not supported")
     _require(document.get("artifacts_index") == "artifacts.json",
              "manifest.artifacts_index must be artifacts.json")
@@ -111,14 +118,15 @@ def _validate_coordinate_system(value: Any) -> None:
 def validate_request(document: dict[str, Any]) -> None:
     _require_schema_version(document, "request")
     _require_run_id(document.get("run_id"))
-    _require(document.get("source_type") in SOURCE_TYPES,
+    _require(isinstance(document.get("source_type"), str) and document["source_type"] in SOURCE_TYPES,
              "request.source_type is not supported")
     _require(isinstance(document.get("seed"), int) and document["seed"] >= 0,
              "request.seed must be a non-negative integer")
     _require(isinstance(document.get("output_dir"), str) and document["output_dir"],
              "request.output_dir must be non-empty")
     steps = document.get("steps")
-    _require(isinstance(steps, list) and steps and len(set(steps)) == len(steps),
+    _require(isinstance(steps, list) and steps and all(isinstance(step, str) for step in steps)
+             and len(set(steps)) == len(steps),
              "request.steps must be a non-empty list of unique steps")
     _require(set(steps) <= {"generate", "simulate", "postprocess", "train", "visualize"},
              "request.steps contains an unsupported step")
@@ -129,12 +137,16 @@ def validate_status(document: dict[str, Any], expected_run_id: str | None = None
     run_id = _require_run_id(document.get("run_id"))
     if expected_run_id is not None:
         _require(run_id == expected_run_id, "status.run_id does not match manifest.run_id")
-    _require(document.get("state") in STATES, "status.state is not supported")
+    _require(isinstance(document.get("state"), str) and document["state"] in STATES,
+             "status.state is not supported")
     _require(isinstance(document.get("updated_at"), str) and document["updated_at"],
              "status.updated_at must be non-empty")
+    for key in ("message", "stage", "error_code"):
+        _require(document.get(key) is None or isinstance(document[key], str),
+                 f"status.{key} must be a string or null")
     for key in ("completed", "total"):
         if key in document:
-            _require(isinstance(document[key], int) and document[key] >= 0,
+            _require(type(document[key]) is int and document[key] >= 0,
                      f"status.{key} must be a non-negative integer")
 
 
@@ -172,7 +184,7 @@ def _validate_samples(path: Path) -> None:
             _require(not missing, f"samples.csv is missing columns: {sorted(missing)}")
             for row_number, row in enumerate(reader, start=2):
                 for column in REQUIRED_SAMPLE_COLUMNS:
-                    _require(row.get(column, "").strip() != "",
+                    _require((row.get(column) or "").strip() != "",
                              f"samples.csv row {row_number} has empty {column}")
     except UnicodeDecodeError as exc:
         raise ContractError("samples.csv must be UTF-8") from exc
@@ -189,22 +201,34 @@ def _sha256(path: Path) -> str:
 def validate_run_directory(run_dir: Path) -> dict[str, Any]:
     root = Path(run_dir).resolve()
     _require(root.is_dir(), f"run directory does not exist: {run_dir}")
+    manifest = read_manifest(root)
+    status = _read_json(root / "status.json")
+    validate_status(status, manifest["run_id"])
+    _require(status["state"] == manifest["status"],
+             "status.state does not match manifest.status")
+    _require(status == manifest.get("status_snapshot", status),
+             "status.json does not match manifest.status_snapshot")
+    return validate_run_contents(root, manifest)
+
+
+def read_manifest(root: Path) -> dict[str, Any]:
     manifest = _read_json(root / "manifest.json")
     validate_manifest(manifest)
     run_id = manifest["run_id"]
     _require(root.name == run_id,
              f"run directory name {root.name!r} does not match manifest.run_id {run_id!r}")
+    return manifest
+
+
+def validate_run_contents(root: Path, manifest: dict[str, Any]) -> dict[str, Any]:
+    """Check the files referenced by a validated manifest, independent of status.json."""
+    run_id = manifest["run_id"]
 
     request_path = root / "request.json"
     if request_path.exists():
         request = _read_json(request_path)
         validate_request(request)
         _require(request["run_id"] == run_id, "request.run_id does not match manifest.run_id")
-
-    status = _read_json(root / "status.json")
-    validate_status(status, run_id)
-    _require(status["state"] == manifest["status"],
-             "status.state does not match manifest.status")
 
     artifacts_document = _read_json(root / "artifacts.json")
     artifacts = _validate_artifact_index(artifacts_document)

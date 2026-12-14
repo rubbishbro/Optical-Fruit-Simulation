@@ -109,13 +109,20 @@ python \
 
 ## 与 Monte Carlo 和 GUI 的关系
 
-当前 `StatisticalFujiShape` 已在 Python 与 C++ geometry 层实现，C++ 可加载 artifact，并使用项目
-Philox RNG 可复现采样。但现有 Monte Carlo transport 仍使用解析 `LayeredSphere`：
+Python 和 C++ 均可采样统计形状。C++ 通过 Philox 随机数复现采样。运行
+[`mesh_pencil_detector.json`](../configs/mesh_pencil_detector.json) 时，CPU 使用
+`MeshGeometry` 的两张闭合三角网格进行求交。模型顶点采用局部坐标，加载器把外表面整体平移到
+`domain.center_mm` 指定的世界位置。内表面沿指向
+`center_mm` 的径向将顶点内移 `skin_thickness_mm`。这个厚度沿径向度量，与沿表面法线
+度量的厚度可能不同。区域 0 在内表面以内，区域 1 在两张表面之间。
 
-- 尚未实现 triangle mesh BVH/射线求交。
-- 尚未实现 mesh 内外判定和多层 offset surface 的稳健拓扑检查。
-- 尚未验证凹面、薄皮层、自相交和界面 nudge。
-- 当前 GUI 尚未渲染该 PLY/triangle mesh。
+非零中心的旧配置重跑时，两层都会移动。光源和探测器保持各自的世界坐标。
+若要整体平移实验，应同步移动光源、瞄准点和探测器。快照的 `domain.surfaces` 已包含
+内外层世界坐标和三角形索引，重载时直接使用。它与 `domain.model` 只能选一个。
+`model_sha256` 记录采样时模型文件的摘要，重放快照无需原模型。
 
-因此统计形状目前是可验证的“形状生成层”，不是已经启用的非球形光子 transport backend。后续应
-先增加静态三角网格可视化，再实现 CPU mesh reference transport，最后做 CUDA parity。
+网格的包围半径取外表面顶点到中心的最大距离，用于计分尺度。光子跨界位置由三角形求交确定。
+运行后可以在输出目录检查 `outer_mesh.ply`、`inner_mesh.ply` 和 `manifest.json` 的
+`transport_geometry`。选用 `layered_sphere` 时，显示统计外形不会改变解析球面的输运边界。
+
+CUDA 目前仅支持分层球。对强凹面、薄层和自相交网格的适用性仍需独立验证。

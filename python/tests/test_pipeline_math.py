@@ -1,18 +1,63 @@
 from __future__ import annotations
 
 import csv
+import json
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 import numpy as np
 
 from fruitsim_pipeline.contracts import ContractError, validate_run_directory
-from fruitsim_pipeline.run_manager import RunManager
+from fruitsim_pipeline import run_manager
+from fruitsim_pipeline.run_manager import RunManager, reconcile_run_after_exit
 from fruitsim_pipeline.synthetic_math import MathSyntheticConfig, generate_math_run
 
 
 class PipelineMathTests(unittest.TestCase):
+    def test_recover_interrupted_status_write_before_late_cancel(self):
+        with tempfile.TemporaryDirectory() as directory:
+            run = RunManager.create(Path(directory), "partial", "synthetic_math", 1, ["generate"])
+            run.set_state("generating_data")
+            run.set_state("postprocessing")
+            write = run_manager._atomic_write_json
+
+            def interrupted_write(path, document):
+                if path.name == "status.json":
+                    raise OSError("interrupted")
+                write(path, document)
+
+            with patch.object(run_manager, "_atomic_write_json", interrupted_write):
+                with self.assertRaisesRegex(OSError, "interrupted"):
+                    run.complete()
+            with self.assertRaisesRegex(ContractError, "status.state"):
+                validate_run_directory(run.root)
+            self.assertEqual(reconcile_run_after_exit(run.root, "cancelled"), "completed")
+            self.assertEqual(validate_run_directory(run.root)["status"], "completed")
+            with self.assertRaisesRegex(ContractError, "terminal"):
+                run.add_artifact("late", run.root / "request.json", role="test", media_type="text/plain")
+
+    def test_invalid_artifact_never_publishes_completed(self):
+        for direct in (True, False):
+            with self.subTest(direct=direct), tempfile.TemporaryDirectory() as directory:
+                run = RunManager.create(Path(directory), "invalid", "synthetic_math", 1, ["generate"])
+                run.set_state("generating_data")
+                run.set_state("postprocessing")
+                path = run.root / "data/probe.csv"
+                path.write_text("x")
+                run.add_artifact("probe", path, role="test", media_type="text/csv")
+                path.write_text("y")
+                with self.assertRaisesRegex(ContractError, "hash mismatch"):
+                    if direct:
+                        run.set_state("completed")
+                    else:
+                        run.complete()
+                self.assertEqual(run.state, "failed")
+                self.assertEqual(json.loads((run.root / "status.json").read_text())["state"], "failed")
+                self.assertEqual(json.loads((run.root / "manifest.json").read_text())["status"], "failed")
+                self.assertNotIn('"state": "completed"', (run.root / "logs/pipeline.jsonl").read_text())
+
     def test_math_run_is_reproducible_and_valid(self) -> None:
         config = MathSyntheticConfig(samples=12, seed=77, batch_count=3)
         with tempfile.TemporaryDirectory() as first, tempfile.TemporaryDirectory() as second:

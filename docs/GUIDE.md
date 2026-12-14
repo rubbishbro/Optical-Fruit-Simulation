@@ -24,8 +24,8 @@ boundaries are maintained in [`TECHNICAL_CHAIN.md`](TECHNICAL_CHAIN.md).
 
 - `core`: vector/ray primitives and counter-based Philox random streams.
 - `geometry`: analytic layered spheres, plus `StatisticalFujiShape`, a mean radial mesh and PCA
-  deformation modes learned offline from registered point clouds. The latter is not yet a Monte
-  Carlo boundary backend.
+  deformation modes learned offline from registered point clouds. CPU transport can use the
+  two closed triangle surfaces of a sampled statistical shape. CUDA uses layered spheres.
 - `optics`: validated optical properties, HG scattering, Snell refraction and unpolarized Fresnel.
 - `transport`: photon state, deterministic batches, absorption and detector tallies.
 - `runtime`: CPU backend with scheduling-independent photon paths and deterministic reduction.
@@ -71,6 +71,10 @@ The Python package compares MLR, PLSR, RBF-SVR and Random Forest across absorpti
 scattering, combined, product, effective attenuation, reflectance and augmented MC feature sets.
 Preprocessing is fitted inside each training fold. `paper_compatible` uses a reproducible 75/25
 split; `research` holds out complete batches and uses grouped CV.
+
+The training leaderboard and exported model use calibration RMSECV to select a pipeline.
+The holdout metrics are reported separately. The fold table records the inner validation fold
+for each calibration row and -1 for holdout rows.
 
 The model artifact always records its feature schema, wavelength axis, split, metrics and data
 status. Only models validated on independent experimental batches may be marked calibrated.
@@ -301,4 +305,4 @@ Repeat with `--backend cpu` and the CPU executable for comparison. `performance.
    and CUDA for simulation-demo geometry; physical probe calibration remains pending.
 6. Experimental import, batch-aware calibration and simulation-to-measurement residual correction —
    pending measured data.
-7. Voxel/mesh geometry, time-resolved transport, polarization and fluorescence — future work.
+7. Voxel and tetrahedral geometry, time-resolved transport, polarization and fluorescence — future work.

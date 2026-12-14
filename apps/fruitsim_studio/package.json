@@ -1,0 +1,16 @@
+{
+  "name": "fruitsim-viewer",
+  "private": true,
+  "version": "1.0.0",
+  "scripts": {
+    "test": "node verify.cjs && node audit.cjs && node test.mjs",
+    "build": "node prepare.mjs && node bundle.cjs"
+  },
+  "dependencies": {
+    "three": "0.180.0"
+  },
+  "devDependencies": {
+    "esbuild": "0.25.10",
+    "prettier": "3.6.2"
+  }
+}

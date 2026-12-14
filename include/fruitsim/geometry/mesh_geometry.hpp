@@ -1,6 +1,6 @@
 #pragma once
 
-#include "fruitsim/geometry/layered_sphere.hpp"
+#include "fruitsim/geometry/boundary.hpp"
 #include "fruitsim/geometry/statistical_fuji_shape.hpp"
 
 #include <optional>
@@ -9,9 +9,15 @@
 namespace fruitsim {
 
 // CPU reference geometry for a closed outer mesh and a concentric inner mesh.
-// Region 0 is flesh, region 1 is skin, and -1 is exterior.
+// Region 0 is inside the inner mesh, region 1 is the shell, and -1 is exterior.
 class MeshGeometry {
 public:
+    static constexpr std::size_t region_count() { return 2; }
+    static constexpr int depth_intervals = 8;
+
+    static MeshGeometry from_radial_shell(
+        StatisticalShapeMesh outer, Vec3 center, double thickness_mm);
+
     MeshGeometry(StatisticalShapeMesh outer, StatisticalShapeMesh inner,
         Vec3 center = {});
 

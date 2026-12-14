@@ -119,6 +119,7 @@ def _check_spectra(dataset: CanonicalExperimentalDataset, report: dict[str, Any]
     wavelengths = pd.to_numeric(spectra["wavelength_nm"], errors="coerce")
     if wavelengths.isna().any() or (~np.isfinite(wavelengths)).any() or (wavelengths <= 0).any():
         _error(report, "wavelength_values", "wavelength_nm must be finite and positive")
+        return
     for channel, column in CHANNEL_COLUMNS.items():
         declared = channel in dataset.manifest.available_channels
         if column not in spectra:
@@ -127,6 +128,8 @@ def _check_spectra(dataset: CanonicalExperimentalDataset, report: dict[str, Any]
             continue
         values = pd.to_numeric(spectra[column], errors="coerce")
         present = values.notna()
+        if not np.isfinite(values[present]).all() or (spectra[column].notna() & ~present).any():
+            _error(report, "channel_values", f"{column} must contain finite numbers")
         if channel in {"reflectance", "transmittance"} and ((values[present] < 0) | (values[present] > 1)).any():
             _error(report, "fraction_range", f"{column} must be in [0, 1]")
         if channel in {"mu_a", "mu_s_prime"} and (values[present] < 0).any():
@@ -147,7 +150,7 @@ def _check_spectra(dataset: CanonicalExperimentalDataset, report: dict[str, Any]
         grid_columns.append("tissue")
     grids: list[tuple[tuple[Any, ...], tuple[float, ...]]] = []
     for key, group in spectra.groupby(grid_columns, dropna=False, sort=True):
-        raw_grid = tuple(float(value) for value in group["wavelength_nm"].drop_duplicates())
+        raw_grid = tuple(wavelengths.loc[group.index].drop_duplicates())
         grid = tuple(sorted(raw_grid))
         if raw_grid != grid:
             _error(report, "wavelength_monotonic", "Wavelength grid is not strictly increasing", group=str(key))

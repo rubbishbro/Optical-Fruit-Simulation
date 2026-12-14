@@ -13,6 +13,8 @@ def main() -> int:
     commands = parser.add_subparsers(dest="command", required=True)
     validate = commands.add_parser("validate-run", help="validate one immutable Run directory")
     validate.add_argument("run_dir", type=Path)
+    repair = commands.add_parser("repair-status", help="restore a committed terminal status.json")
+    repair.add_argument("run_dir", type=Path)
     generate = commands.add_parser("generate-math", help="generate a reproducible math-synthetic Run")
     generate.add_argument("--output-root", type=Path, default=Path("results/runs"))
     generate.add_argument("--run-id", default=None)
@@ -32,11 +34,43 @@ def main() -> int:
     physical.add_argument("--seed", type=int, default=20260919)
     physical.add_argument("--threads", type=int, default=1)
     physical.add_argument("--backend", choices=["cpu", "cuda"], default="cpu")
+    trial = commands.add_parser("ring-trial", help="preview a radius-only CPU Run, or execute it")
+    trial.add_argument("--output-root", type=Path, default=Path("results/runs"))
+    trial.add_argument("--parent-id", required=True)
+    trial.add_argument("--run-id", required=True)
+    trial.add_argument("--radius-mm", type=float, required=True)
+    trial.add_argument("--expected-sha")
+    trial.add_argument("--binary", type=Path, default=Path("build/apps/fruitsim_cli/fruitsim_cli"))
+    trial.add_argument("--execute", action="store_true")
     audit = commands.add_parser("audit-run", help="audit formulas, leakage boundaries and result identities")
     audit.add_argument("run_dir", type=Path)
     audit.add_argument("--output", type=Path, default=None)
     args = parser.parse_args()
 
+    if args.command == "ring-trial":
+        from .ring_trial import ring_trial
+
+        try:
+            result = ring_trial(args.output_root, args.parent_id, args.run_id, args.radius_mm,
+                                args.binary, execute=args.execute, expected_sha=args.expected_sha)
+        except KeyboardInterrupt:
+            print(json.dumps({"run_id": args.run_id, "state": "interrupted"}))
+            return 130
+        except (ValueError, OSError, RuntimeError, KeyError, TypeError) as exc:
+            print(json.dumps({"run_id": args.run_id, "error": str(exc)}))
+            return 1
+        print(json.dumps(result, indent=2))
+        return 0
+    if args.command == "repair-status":
+        from .run_manager import repair_status
+
+        try:
+            status = repair_status(args.run_dir.absolute())
+        except (ValueError, OSError) as exc:
+            print(json.dumps({"error": str(exc)}, ensure_ascii=False))
+            return 1
+        print(json.dumps(status, ensure_ascii=False, indent=2))
+        return 0
     if args.command == "validate-run":
         try:
             report = validate_run_directory_from_path(args.run_dir)

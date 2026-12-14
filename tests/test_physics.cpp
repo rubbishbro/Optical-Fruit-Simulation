@@ -8,6 +8,8 @@
 #include <array>
 #include <cmath>
 #include <numeric>
+#include <stdexcept>
+#include <string>
 #include <vector>
 
 namespace {
@@ -20,7 +22,7 @@ bool close(double left, double right, double tolerance = 1.0e-10)
 fruitsim::SimulationProblem simple_problem()
 {
     fruitsim::SimulationProblem problem{
-        fruitsim::LayeredSphere{{0, 0, 0}, {{"flesh", 10.0}}},
+        fruitsim::LayeredSphere{{0, 0, 0}, {10.0}}, {"flesh"},
     };
     problem.source.position_mm = {0, 0, -12};
     problem.source.direction = {0, 0, 1};
@@ -40,7 +42,7 @@ fruitsim::SimulationProblem simple_problem()
 void test_geometry()
 {
     const fruitsim::LayeredSphere sphere{
-        {0, 0, 0}, {{"core", 2.0}, {"flesh", 9.0}, {"skin", 10.0}}};
+        {0, 0, 0}, {2.0, 9.0, 10.0}};
     assert(sphere.region_at({0, 0, 0}) == 0);
     assert(sphere.region_at({3, 0, 0}) == 1);
     assert(sphere.region_at({9.5, 0, 0}) == 2);
@@ -60,6 +62,24 @@ void test_geometry()
     const auto next = sphere.next_boundary({{0, 0, -9.9}, {0, 0, 1}}, 2);
     assert(next);
     assert(next->to_region == 1);
+}
+
+void test_region_names_match_geometry()
+{
+    const fruitsim::LayeredSphere sphere{{0, 0, 0}, {9.0, 10.0}};
+    const fruitsim::SimulationProblem problem{sphere, {"inside", "surface"}};
+    assert(!problem.geometry().mesh());
+    assert(problem.region_name(1) == "surface");
+    assert(problem.geometry().sphere().radii_mm()[1] == 10.0);
+
+    for (const auto& names : std::vector<std::vector<std::string>>{
+             {"inside"}, {"inside", ""}, {"inside", "surface", "extra"}}) {
+        try {
+            fruitsim::SimulationProblem invalid{sphere, names};
+            assert(false && "Invalid region table was accepted");
+        } catch (const std::invalid_argument&) {
+        }
+    }
 }
 
 void test_statistical_shape_sampling()
@@ -144,6 +164,74 @@ void test_beer_lambert()
     assert(std::abs(result.transmittance - expected_transmission) < 0.01);
     assert(std::abs(result.reflectance) < 1.0e-12);
     assert(std::abs(result.energy_residual) < 1.0e-12);
+}
+
+void test_source_rng_consumption()
+{
+    // Propagation continues on the same stream immediately after launch.
+    const auto check_draws = [](const fruitsim::PhotonSource& source, int count) {
+        fruitsim::CounterRng actual{1234, 17};
+        fruitsim::CounterRng reference{1234, 17};
+        const auto launch = fruitsim::sample_source_launch(source, actual);
+        assert(close(launch.direction.norm(), 1.0));
+        for (int i = 0; i < count; ++i) (void)reference.uniform_open();
+        assert(actual.next_u32() == reference.next_u32());
+    };
+
+    fruitsim::PhotonSource source;
+    source.direction = {1.0, 2.0, 3.0};
+    check_draws(source, 0);
+    source.type = "gaussian";
+    source.gaussian_sigma_mm = 0.75;
+    check_draws(source, 2);
+
+    source.type = "ring";
+    source.ring_radius_mm = 3.0;
+    check_draws(source, 1);
+    source.ring_width_mm = 2.0;
+    source.spatial_sampling = "uniform_area";
+    check_draws(source, 2);
+}
+
+void test_problem_validation_order()
+{
+    auto problem = simple_problem();
+    const auto expect_invalid = [&](const std::string& message) {
+        try {
+            problem.validate();
+            assert(false && "Invalid simulation problem was accepted");
+        } catch (const std::invalid_argument& error) {
+            assert(message == error.what());
+        }
+    };
+
+    problem.source.type = "gaussian";
+    problem.execution.roulette_survival = 0.0;
+    problem.scoring.depth_bins = 0;
+    expect_invalid("Source must be pencil, gaussian with positive sigma, or ring");
+    problem.source.type = "ring";
+    problem.source.ring_radius_mm = 3.0;
+    problem.source.ring_width_mm = 6.0;
+    expect_invalid("Ring spatial_sampling must be uniform_azimuth for a zero-width ring "
+                   "or uniform_area for an annulus");
+    problem.source.spatial_sampling = "uniform_area";
+    expect_invalid("Invalid roulette settings");
+    problem.execution.roulette_survival = 1.0;
+    expect_invalid("Scoring bin counts and ranges must be positive");
+    problem.scoring.depth_bins = 1;
+    problem.validate();
+
+    // Backend selection can still be overridden after loading the scene.
+    problem.scoring.trajectory_mode = "detector_only";
+    problem.execution.backend = "cuda";
+    problem.validate();
+    problem.validate_backend("cpu");
+    try {
+        problem.validate_backend("cuda");
+        assert(false && "CUDA accepted detector-only trajectories");
+    } catch (const std::invalid_argument& error) {
+        assert(std::string(error.what()).find("detector_only") != std::string::npos);
+    }
 }
 
 void test_gaussian_source()
@@ -248,7 +336,7 @@ void test_rotated_detector_and_exterior_na()
 fruitsim::SimulationProblem detector_problem()
 {
     fruitsim::SimulationProblem problem{
-        fruitsim::LayeredSphere{{0, 0, 0}, {{"flesh", 9.0}, {"skin", 10.0}}},
+        fruitsim::LayeredSphere{{0, 0, 0}, {9.0, 10.0}}, {"flesh", "skin"},
     };
     problem.source.position_mm = {0, 0, -12};
     problem.source.direction = {0, 0, 1};
@@ -334,10 +422,10 @@ void test_ideal_detector_and_detected_path_statistics()
     assert(paths.detected_reflectance <= paths.reflectance + 1.0e-12);
     assert(paths.detected_penetration_mean_mm >= 0.0);
     assert(paths.detected_penetration_median_mm >= 0.0);
-    assert(paths.detected_penetration_mean_mm <= layered.domain.outer_radius_mm());
+    assert(paths.detected_penetration_mean_mm <= layered.geometry().outer_radius_mm());
     assert(paths.weighted_mean_total_path_mm >= 0.0);
-    assert(paths.weighted_mean_path_by_region_mm.size() == layered.domain.layers().size());
-    assert(paths.path_fraction_by_region.size() == layered.domain.layers().size());
+    assert(paths.weighted_mean_path_by_region_mm.size() == layered.region_count());
+    assert(paths.path_fraction_by_region.size() == layered.region_count());
     assert(close(paths.detected_weight,
         paths.detected_specular_weight + paths.detected_diffuse_weight));
     assert(close(paths.weighted_mean_skin_path_mm
@@ -348,14 +436,148 @@ void test_ideal_detector_and_detected_path_statistics()
     assert(std::abs(paths.skin_path_fraction + paths.flesh_path_fraction - 1.0) < 1.0e-10);
 }
 
+void test_scoring_clear_layers()
+{
+    auto problem = detector_problem();
+    for (auto& region : problem.spectra.front().regions) {
+        region.mu_a_mm_inv = 0.0;
+        region.mu_s_mm_inv = 0.0;
+    }
+    problem.scoring.trajectory_limit = 1;
+    const auto batch = fruitsim::simulate_batch(problem, 0, 0, 1);
+    assert(batch.transmitted == 1.0);
+    assert(batch.depth_histogram.back() == 1);
+    assert(batch.trajectories.size() == 4);
+    assert(batch.trajectories[0].region == 1);
+    assert(batch.trajectories[1].region == 0);
+    assert(batch.trajectories[2].region == 1);
+    assert(batch.trajectories[3].region == fruitsim::kExteriorRegion);
+
+    problem.execution.max_events = 1;
+    const auto stopped = fruitsim::simulate_batch(problem, 0, 0, 1);
+    assert(stopped.trajectories.size() == 2);
+    assert(stopped.max_event_terminations == 1);
+    assert(stopped.discarded == 1.0);
+    assert(stopped.depth_histogram[4] == 1); // 1 mm into a 10 mm sphere, 40 bins.
+}
+
+void test_optical_depth_survives_boundary()
+{
+    auto problem = detector_problem();
+    problem.scoring.trajectory_limit = 1;
+    problem.execution.max_events = 2;
+    const double epsilon = problem.execution.boundary_epsilon_mm;
+    fruitsim::CounterRng rng(problem.execution.seed, 0);
+    const double depth = -std::log(rng.uniform_open());
+
+    // Spend half the sampled optical depth crossing the shell and the other
+    // half in exactly 2 mm of the core. Both media have the same index.
+    auto& regions = problem.spectra.front().regions;
+    regions[1] = {0.0, 0.5 * depth / (1.0 - epsilon), 0.0, 1.0};
+    regions[0] = {0.25 * depth, 0.0, 0.0, 1.0};
+    const auto batch = fruitsim::simulate_batch(problem, 0, 0, 1);
+    assert(batch.trajectories.size() == 3);
+    const auto& last = batch.trajectories.back();
+    assert(last.event == 2 && last.region == 0);
+    assert(close(last.position_mm.z(), -7.0 + epsilon));
+    assert(close(batch.absorbed[0], 1.0));
+    assert(batch.absorbed[1] == 0.0);
+    assert(batch.discarded == 0.0 && batch.max_event_terminations == 0);
+}
+
+void test_roulette_precedes_event_limit()
+{
+    auto problem = detector_problem();
+    for (auto& region : problem.spectra.front().regions) {
+        region = {0.0, 0.0, 0.0, 1.5};
+    }
+    problem.execution.max_events = 1;
+    problem.execution.roulette_threshold = 0.99;
+    problem.execution.roulette_survival = 0.5;
+
+    // A normal-incidence entry leaves 96% weight. The inner boundary
+    // consumes one Fresnel draw before roulette, even at the event limit.
+    constexpr std::uint64_t count = 32;
+    std::uint64_t survivors = 0;
+    for (std::uint64_t id = 0; id < count; ++id) {
+        fruitsim::CounterRng rng(problem.execution.seed, id);
+        (void)rng.uniform_open(); // optical depth
+        (void)rng.uniform_open(); // boundary reflection
+        if (rng.uniform_open() <= 0.5) ++survivors;
+    }
+    assert(survivors > 0 && survivors < count);
+    const auto batch = fruitsim::simulate_batch(problem, 0, 0, count);
+    assert(batch.max_event_terminations == survivors);
+    assert(close(batch.discarded, 0.96 * (count + survivors)));
+    assert(batch.boundary_failures == 0);
+}
+
+void test_trajectory_modes_preserve_scores()
+{
+    auto problem = detector_problem();
+    problem.detector.radius_mm = 100.0;
+    problem.detector.acceptance_half_angle_deg = 90.0;
+    problem.scoring.grid_size = 5;
+    const auto untraced = fruitsim::simulate_batch(problem, 0, 10, 64);
+    assert(untraced.trajectories.empty());
+    assert(untraced.detector_trajectories.empty());
+
+    problem.scoring.trajectory_limit = 74;
+    problem.scoring.detector_trajectory_limit = 128;
+    const auto both = fruitsim::simulate_batch(problem, 0, 10, 64);
+    assert(both.detected_photon_count > 0 && both.detected_photon_count < 64);
+    assert(both.detector_trajectories.size() == both.detected_photon_count);
+    assert(both.detected_weight == untraced.detected_weight);
+    assert(both.absorption_grid == untraced.absorption_grid);
+    assert(both.depth_histogram == untraced.depth_histogram);
+    assert(both.detected_path_weighted_sum_by_region
+        == untraced.detected_path_weighted_sum_by_region);
+    std::array<bool, 64> accepted{};
+    for (const auto& trace : both.detector_trajectories) {
+        assert(!trace.empty());
+        assert(trace.back().region == fruitsim::kExteriorRegion);
+        // Index-matched entry gives no specular hit. The return is detected
+        // after its last point was recorded, before the all-photon flag update.
+        for (const auto& point : trace) {
+            assert(point.detector_accepted);
+            assert(!point.detector_accepted_at_event);
+        }
+        accepted.at(trace.front().photon_id - 10) = true;
+    }
+    assert(!both.trajectories.empty());
+    for (const auto& point : both.trajectories) {
+        assert(point.detector_accepted == accepted.at(point.photon_id - 10));
+    }
+
+    problem.scoring.trajectory_mode = "detector_only";
+    const auto selected = fruitsim::simulate_batch(problem, 0, 10, 64);
+    assert(selected.trajectories.empty());
+    assert(selected.detector_trajectories.size() == both.detector_trajectories.size());
+    assert(selected.detected_weight == both.detected_weight);
+    problem.scoring.detector_trajectory_limit = 2;
+    const auto limited = fruitsim::simulate_batch(problem, 0, 10, 64);
+    assert(limited.detector_trajectories.size() == 2);
+    assert(limited.detected_weight == both.detected_weight);
+}
+
 void test_detector_thread_determinism()
 {
     auto problem = detector_problem();
+    problem.scoring.detector_trajectory_limit = 8;
     fruitsim::CpuTransportBackend backend;
     problem.execution.threads = 1;
     const auto serial = backend.run(problem).wavelengths.front();
     problem.execution.threads = 4;
     const auto parallel = backend.run(problem).wavelengths.front();
+    assert(serial.detector_trajectories.size() == 8);
+    assert(parallel.detector_trajectories.size() == 8);
+    for (std::size_t i = 0; i < 8; ++i) {
+        const auto& a = serial.detector_trajectories[i];
+        const auto& b = parallel.detector_trajectories[i];
+        assert(a.size() == b.size());
+        assert(a.front().photon_id == b.front().photon_id);
+        assert(a.back().weight == b.back().weight);
+    }
     assert(serial.detected_photon_count == parallel.detected_photon_count);
     assert(serial.detected_weight == parallel.detected_weight);
     assert(serial.detected_specular_weight == parallel.detected_specular_weight);
@@ -394,17 +616,24 @@ void test_ring_transport()
 int main()
 {
     test_geometry();
+    test_region_names_match_geometry();
     test_statistical_shape_sampling();
     test_fresnel();
     test_hg_mean();
     test_transport_determinism_and_energy();
     test_beer_lambert();
+    test_source_rng_consumption();
+    test_problem_validation_order();
     test_gaussian_source();
     test_ring_source_area_sampling();
     test_ring_uniform_azimuth_and_per_sample_aim();
     test_rotated_detector_and_exterior_na();
     test_detector_filter_monotonicity_and_invariance();
     test_ideal_detector_and_detected_path_statistics();
+    test_scoring_clear_layers();
+    test_optical_depth_survives_boundary();
+    test_roulette_precedes_event_limit();
+    test_trajectory_modes_preserve_scores();
     test_detector_thread_determinism();
     test_ring_transport();
     return 0;

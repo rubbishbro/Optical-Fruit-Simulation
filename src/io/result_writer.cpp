@@ -46,11 +46,17 @@ void write_simulation_results(
     const SimulationProblem& problem, const SimulationResult& result,
     const std::filesystem::path& output_directory)
 {
+    if (!result.complete_for(problem)) {
+        throw std::invalid_argument("Cannot export cancelled, failed or incomplete simulation");
+    }
     std::filesystem::create_directories(output_directory);
+    const auto digest = write_effective_config(problem, result.backend,
+        output_directory / "effective_config.json");
 
-    if (problem.mesh_geometry) {
-        write_mesh_ply(output_directory / "outer_mesh.ply", problem.mesh_geometry->outer_mesh());
-        write_mesh_ply(output_directory / "inner_mesh.ply", problem.mesh_geometry->inner_mesh());
+    const auto* mesh = problem.geometry().mesh();
+    if (mesh) {
+        write_mesh_ply(output_directory / "outer_mesh.ply", mesh->outer_mesh());
+        write_mesh_ply(output_directory / "inner_mesh.ply", mesh->inner_mesh());
     }
 
     auto summary = output_file(output_directory / "summary.csv");
@@ -64,7 +70,9 @@ void write_simulation_results(
                "detected_penetration_median_mm,weighted_mean_total_path_mm,"
                "weighted_mean_skin_path_mm,weighted_mean_flesh_path_mm,"
                "skin_path_fraction,flesh_path_fraction";
-    for (const auto& layer : problem.domain.layers()) summary << ",absorbed_" << layer.name;
+    for (std::size_t region = 0; region < problem.region_count(); ++region) {
+        summary << ",absorbed_" << problem.region_name(region);
+    }
     summary << '\n';
     for (const auto& wavelength : result.wavelengths) {
         const double absorbed = std::accumulate(
@@ -128,9 +136,9 @@ void write_simulation_results(
     instrument_regions << "wavelength_nm,region_index,region_name,"
                           "weighted_mean_path_mm,path_fraction\n";
     for (const auto& wavelength : result.wavelengths) {
-        for (std::size_t region = 0; region < problem.domain.layers().size(); ++region) {
+        for (std::size_t region = 0; region < problem.region_count(); ++region) {
             instrument_regions << wavelength.wavelength_nm << ',' << region << ','
-                << problem.domain.layers()[region].name << ','
+                << problem.region_name(region) << ','
                 << wavelength.weighted_mean_path_by_region_mm.at(region) << ','
                 << wavelength.path_fraction_by_region.at(region) << '\n';
         }
@@ -174,14 +182,15 @@ void write_simulation_results(
         && problem.scoring.trajectory_mode != "detector_only") {
         auto trajectories = output_file(output_directory / "trajectories.csv");
         trajectories << "wavelength_nm,photon_id,event,x_mm,y_mm,z_mm,weight,region,"
-                        "detector_accepted\n";
+                        "detector_accepted,detector_accepted_at_event\n";
         for (const auto& wavelength : result.wavelengths) {
             for (const auto& point : wavelength.trajectories) {
                 trajectories << wavelength.wavelength_nm << ',' << point.photon_id << ','
                              << point.event << ',' << point.position_mm.x() << ','
                              << point.position_mm.y() << ',' << point.position_mm.z() << ','
                              << point.weight << ',' << point.region << ','
-                             << (point.detector_accepted ? 1 : 0) << '\n';
+                             << (point.detector_accepted ? 1 : 0) << ','
+                             << (point.detector_accepted_at_event ? 1 : 0) << '\n';
             }
         }
     }
@@ -189,7 +198,7 @@ void write_simulation_results(
     if (problem.scoring.detector_trajectory_limit > 0) {
         auto detector_rays = output_file(output_directory / "detector_rays.csv");
         detector_rays << "wavelength_nm,photon_id,event,x_mm,y_mm,z_mm,weight,region,"
-                         "detector_accepted\n";
+                         "detector_accepted,detector_accepted_at_event\n";
         for (const auto& wavelength : result.wavelengths) {
             for (const auto& trace : wavelength.detector_trajectories) {
                 for (const auto& point : trace) {
@@ -197,7 +206,8 @@ void write_simulation_results(
                                   << point.event << ',' << point.position_mm.x() << ','
                                   << point.position_mm.y() << ',' << point.position_mm.z() << ','
                                   << point.weight << ',' << point.region << ','
-                                  << (point.detector_accepted ? 1 : 0) << '\n';
+                                  << (point.detector_accepted ? 1 : 0) << ','
+                                  << (point.detector_accepted_at_event ? 1 : 0) << '\n';
                 }
             }
         }
@@ -206,7 +216,15 @@ void write_simulation_results(
     nlohmann::json manifest{
         {"schema_version", 1},
         {"software", "fruitsim"},
-        {"software_version", "0.5.0"},
+        {"software_version", FRUITSIM_VERSION},
+        {"compiler", FRUITSIM_COMPILER},
+        {"status", "completed"},
+        {"effective_config", "effective_config.json"},
+        {"effective_config_sha256", digest},
+        {"planned_wavelengths", result.planned_wavelengths},
+        {"planned_photons_per_wavelength", result.planned_photons_per_wavelength},
+        {"trajectory_flags", {{"detector_accepted", "final photon acceptance"},
+            {"detector_accepted_at_event", "acceptance known when point was recorded"}}},
         {"session_id", problem.metadata.session_id},
         {"cultivar", problem.metadata.cultivar},
         {"dataset_id", problem.metadata.dataset_id},
@@ -225,7 +243,8 @@ void write_simulation_results(
         {"trajectory_mode", problem.scoring.trajectory_mode},
         {"trajectory_limit", problem.scoring.trajectory_limit},
         {"detector_trajectory_limit", problem.scoring.detector_trajectory_limit},
-        {"detector_trajectory_sampling", "reservoir_sampling_after_full_transport"},
+        {"detector_trajectory_sampling", problem.scoring.detector_trajectory_limit > 0
+             ? "reservoir_sampling_with_replay" : "disabled"},
         {"instrument_assumption_status",
          problem.detector.enabled ? "simulation_demo_assumption" : "detector_disabled"},
         {"source", {
@@ -261,8 +280,10 @@ void write_simulation_results(
          "detection_efficiency = detected_weight / launched_photons; detector scoring is an "
          "observation of escaped weight and is not subtracted from R/T/A; detected_weight = "
          "detected_specular_weight + detected_diffuse_weight"},
-        {"penetration_depth_definition",
-         "maximum along-path geometric inward depth: outer_radius - distance(point, center)"},
+        {"transport_geometry", mesh ? "statistical_mesh" : "layered_sphere"},
+        {"penetration_depth_definition", mesh
+             ? "maximum sampled radial inward depth from local mesh surface, including segment endpoints"
+             : "maximum along-path geometric inward depth: outer_radius - distance(point, center)"},
         {"detected_path_definition",
          "mean region and total path lengths are weighted by detector-arrival packet weight; "
          "fractions divide each weighted region-path sum by the weighted total-path sum"},
@@ -271,6 +292,9 @@ void write_simulation_results(
              ? "METHOD DEMONSTRATION ONLY - NOT VALID FOR REAL APPLE SSC PREDICTION"
              : ""},
     };
+    if (mesh) {
+        manifest["penetration_depth_intervals"] = MeshGeometry::depth_intervals;
+    }
     auto manifest_stream = output_file(output_directory / "manifest.json");
     manifest_stream << manifest.dump(2) << '\n';
 }

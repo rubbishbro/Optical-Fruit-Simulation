@@ -1,7 +1,9 @@
 #pragma once
 
-#include "fruitsim/geometry/layered_sphere.hpp"
+#include "fruitsim/geometry/geometry.hpp"
 #include "fruitsim/optics/optics.hpp"
+#include "fruitsim/transport/detector.hpp"
+#include "fruitsim/transport/source.hpp"
 
 #include <atomic>
 #include <cstddef>
@@ -9,36 +11,13 @@
 #include <functional>
 #include <map>
 #include <memory>
+#include <optional>
+#include <stdexcept>
 #include <string>
 #include <utility>
 #include <vector>
 
 namespace fruitsim {
-
-struct PhotonSource {
-    std::string type = "pencil";
-    Vec3 position_mm{};
-    Vec3 direction{0.0, 0.0, 1.0};
-    double gaussian_sigma_mm = 0.0;
-    Vec3 ring_plane_normal{0.0, 0.0, 1.0};
-    double ring_radius_mm = 0.0;
-    double ring_width_mm = 0.0;
-    std::string direction_mode = "fixed";
-    Vec3 target_mm{};
-    std::string spatial_sampling = "uniform_azimuth";
-};
-
-struct CircularDetector {
-    bool enabled = false;
-    std::string type = "circular";
-    Vec3 center_mm{};
-    // Points from the detector toward the sample. Accepted light propagates
-    // approximately along -axis on its way from the sample to the detector.
-    Vec3 axis{0.0, 0.0, 1.0};
-    double radius_mm = 0.0;
-    double acceptance_half_angle_deg = 90.0;
-    double numerical_aperture = -1.0;
-};
 
 struct SpectralMedium {
     double wavelength_nm = 0.0;
@@ -68,6 +47,15 @@ struct ExecutionOptions {
     std::string backend = "cpu";
 };
 
+struct MeshSampling {
+    std::uint64_t seed;
+    std::uint64_t sample_id;
+    std::size_t active_modes;
+    double sigma_clip;
+    double skin_thickness_mm;
+    std::string model_sha256;
+};
+
 struct SimulationMetadata {
     std::string session_id = "fruitsim";
     std::string cultivar = "unknown";
@@ -75,26 +63,61 @@ struct SimulationMetadata {
     std::string source_type = "unknown";
     std::string transport_mode = "scalar";
     std::vector<std::string> assumptions;
+    std::optional<MeshSampling> mesh_sampling;
 };
 
-struct SimulationProblem {
-    LayeredSphere domain;
-    std::shared_ptr<class MeshGeometry> mesh_geometry;
+struct Scene {
     double exterior_refractive_index = 1.0;
     PhotonSource source;
     CircularDetector detector;
     std::vector<SpectralMedium> spectra;
+
+    Scene(Geometry geometry, std::vector<std::string> region_names)
+        : geometry_(std::make_shared<const Geometry>(std::move(geometry))),
+          region_names_(std::move(region_names))
+    {
+        if (region_names_.size() != geometry_->region_count()) {
+            throw std::invalid_argument("Each geometry region requires one name");
+        }
+        for (std::size_t i = 0; i < region_names_.size(); ++i) {
+            const auto& name = region_names_[i];
+            if (name.empty() || name == "total" || name.find_first_of(",\"\r\n") != std::string::npos) {
+                throw std::invalid_argument("Invalid or reserved region name at index " + std::to_string(i));
+            }
+            for (std::size_t j = 0; j < i; ++j) {
+                if (name == region_names_[j]) {
+                    throw std::invalid_argument("Duplicate region '" + name + "' at indices "
+                        + std::to_string(j) + " and " + std::to_string(i));
+                }
+            }
+        }
+    }
+
+    [[nodiscard]] const Geometry& geometry() const { return *geometry_; }
+
+    // The same inner-to-outer indices select materials, tallies and CSV columns.
+    [[nodiscard]] std::size_t region_count() const { return region_names_.size(); }
+    [[nodiscard]] const std::string& region_name(std::size_t index) const
+    {
+        return region_names_.at(index);
+    }
+
+private:
+    // Copies of a problem share the immutable mesh and its acceleration structure.
+    std::shared_ptr<const Geometry> geometry_;
+    std::vector<std::string> region_names_;
+};
+
+// Keep the original field access for callers. Transport accepts the narrower Scene.
+struct SimulationProblem : Scene {
+    using Scene::Scene;
     ScoringOptions scoring;
     ExecutionOptions execution;
     SimulationMetadata metadata;
 
-    explicit SimulationProblem(LayeredSphere domain_value,
-        std::shared_ptr<MeshGeometry> mesh_geometry_value = {})
-        : domain(std::move(domain_value)), mesh_geometry(std::move(mesh_geometry_value))
-    {
-    }
-
     void validate() const;
+    // Check the selected implementation, including calls bypassing the CLI.
+    void validate_backend(const std::string& backend) const;
 };
 
 struct PhotonState {
@@ -117,6 +140,7 @@ struct TrajectoryPoint {
     double weight = 0.0;
     int region = kExteriorRegion;
     bool detector_accepted = false;
+    bool detector_accepted_at_event = false;
 };
 
 struct WavelengthResult {
@@ -155,11 +179,20 @@ struct WavelengthResult {
     std::vector<std::vector<TrajectoryPoint>> detector_trajectories;
 };
 
+enum class RunStatus { completed, cancelled, failed };
+
 struct SimulationResult {
     std::string backend;
     double elapsed_seconds = 0.0;
     std::map<std::string, std::string> runtime_metadata;
     std::vector<WavelengthResult> wavelengths;
+    RunStatus status = RunStatus::failed;
+    std::size_t planned_wavelengths = 0;
+    std::uint64_t planned_photons_per_wavelength = 0;
+
+    [[nodiscard]] bool complete_for(const SimulationProblem& problem) const;
+    void finish(const SimulationProblem& problem, bool cancelled);
+
 };
 
 struct ProgressUpdate {

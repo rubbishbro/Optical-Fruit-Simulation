@@ -1,0 +1,63 @@
+const assert = require('node:assert/strict');
+const { withRunPage } = require('./browser-support.cjs');
+
+withRunPage(async ({ p, click, mode, text, submit, run }) => {
+  const requests = [];
+  p.on('request', (r) => requests.push(r.url()));
+  await run('traced-05');
+  assert(!requests.some((u) => u.includes('cpp_detector_rays')));
+  await click('#draft');
+  await p.fill('#draftRadius', '7.25');
+  assert.match(await text('#draftCommand'), /--radius-mm 7.25 --expected-sha [a-f0-9]{64}/);
+  await p.screenshot({ path: 'draft.png' });
+  await click('#closeDraft');
+  assert.equal(await text('#status'), 'traced-05');
+  await click('#loadTraces');
+  await p.waitForSelector('#loadTraces', { state: 'hidden' });
+  await mode('photon');
+  assert.match(await text('#tag'), /900 nm/);
+  assert.match(await text('#setup'), /抽样 4 \/ 45/);
+  await click('#sync');
+  await p.frameLocator('#lab').locator('[data-view=signal][aria-pressed=true]').waitFor();
+  await mode('density');
+  await run('ring-05');
+  await mode('photon');
+  assert(!(await p.isVisible('#loadTraces')));
+  assert(await p.isVisible('#empty'));
+  assert.match(await text('#setup'), /45 \/ 20000/);
+  assert.equal(await p.locator('#event').count(), 0);
+  await p.screenshot({ path: 'no-rays.png' });
+  await mode('lab');
+  await p.frameLocator('#lab').locator('#stage-0').click();
+  assert.match(await p.frameLocator('#lab').locator('body').innerText(), /没有可回放/);
+  await mode('section');
+  await p.route('**/traced-05/artifacts/cpp_instrument', async (route) => {
+    const result = await route.fetch();
+    await route.fulfill({ response: result, body: (await result.text()).replace('500,', '501,') });
+  });
+  await click('#openRun');
+  await submit('traced-05');
+  await p.waitForFunction(() => document.querySelector('#runMessage').textContent.includes('SHA-256'));
+  assert.equal(await text('#status'), 'ring-05');
+  assert(await p.isEnabled('#closeRuns'));
+  await click('#closeRuns');
+  assert.equal(await text('#status'), 'ring-05');
+  await click('#openRun');
+  await p.unrouteAll();
+  await p.route('**/runs/traced-05', async (route) => {
+    await new Promise((r) => setTimeout(r, 1200));
+    await route.continue().catch(() => {});
+  });
+  await submit('traced-05');
+  await p.keyboard.press('Escape');
+  await p.waitForTimeout(1350);
+  assert.equal(await text('#status'), 'ring-05');
+  await click('#openRun');
+  await submit('traced-05');
+  await submit('ring-05');
+  await p.waitForTimeout(1650);
+  assert.equal(await text('#status'), 'ring-05');
+  assert(!(await p.isVisible('#loadTraces')));
+}).then(() => {
+  console.log('PASS HTTP: lazy traces, 900 nm, no-trace Run and iframe, damaged SHA-256, A to B.');
+});

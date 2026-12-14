@@ -189,5 +189,84 @@ class ExperimentalDatasetTests(unittest.TestCase):
             self.assertTrue(joined["firmness_n"].isna().all())
 
 
+class ExperimentalSpectrumTests(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name) / "v2"
+        make_dataset(self.root)
+        self.samples = self.root / "processed/samples.csv"
+        self.spectra = self.root / "processed/spectra.csv"
+
+    def test_channel_units_and_multiple_measurements(self):
+        from fruitsim_ml.workflow import spectrum_from_run
+
+        with self.assertRaisesRegex(ValueError, "explicitly"):
+            spectrum_from_run(self.root)
+        samples = pd.read_csv(self.samples)
+        spectra = pd.read_csv(self.spectra)
+        pd.concat([samples.assign(sample_id="001", measurement_id=m)
+                   for m in ("02", "01")]).to_csv(self.samples, index=False)
+        pd.concat([spectra.assign(sample_id="001", measurement_id=m, mu_a_mm_inv=v)
+                   for m, v in (("01", .03), ("02", .02))]).to_csv(self.spectra, index=False)
+        data = spectrum_from_run(self.root, quantity="absorption")
+        self.assertEqual(data.sample_ids, ("001", "001"))
+        self.assertEqual(data.metadata["measurement_ids"], ["02", "01"])
+        self.assertEqual(data.metadata["groups"].tolist(), ["B1", "B1"])
+        self.assertEqual(data.metadata["unit"], "mm^-1")
+        self.assertEqual(data.X.tolist(), [[.02, .02], [.03, .03]])
+        self.assertEqual(data.y.tolist(), [12.2, 12.2])
+        self.assertEqual(data.metadata["target_unit"], "degree_brix")
+        for name in ("measured_reflectance", "measured_transmittance", "reduced_scattering"):
+            self.assertEqual(spectrum_from_run(self.root, quantity=name).metadata["quantity"], name)
+
+    def test_grouped_v2_workflow_keeps_measurements_together(self):
+        import numpy as np
+        from fruitsim_ml.workflow import run_workflow_from_run, spectrum_from_run
+
+        rng = np.random.default_rng(48)
+        samples, spectra = [], []
+        for i in range(18):
+            for repeat in range(2):
+                key = dict(dataset_id="TEST_FIXTURE_v2", sample_id=f"S{i}", measurement_id=str(repeat))
+                samples.append(dict(key, batch_id=f"B{i // 3}", ssc_brix=10 + i / 5))
+                for wavelength in range(700, 801, 5):
+                    spectra.append(dict(key, wavelength_nm=wavelength, reflectance=rng.uniform(.1, .8)))
+        pd.DataFrame(samples).to_csv(self.samples, index=False)
+        pd.DataFrame(spectra).to_csv(self.spectra, index=False)
+        info = manifest(["reflectance"])
+        info["wavelength"]["count"] = 21
+        (self.root / "manifest.json").write_text(json.dumps(info))
+        data = spectrum_from_run(self.root)
+        run = run_workflow_from_run(self.root, self.root / "model")
+        meta = run.configuration_snapshot
+        self.assertEqual(meta["quantity"], "measured_reflectance")
+        self.assertEqual(meta["target_unit"], "degree_brix")
+        self.assertEqual(meta["validation_scope"], "held_out_groups")
+        self.assertEqual(len(meta["fit_indices"]) + len(meta["validation_indices"]), 36)
+        groups = data.metadata["groups"]
+        self.assertFalse(set(groups[meta["fit_indices"]]) & set(groups[meta["validation_indices"]]))
+
+    def test_tissue_selection_and_unlabelled_plot(self):
+        from fruitsim_ml.visualize import build_visualizations
+        from fruitsim_ml.workflow import spectrum_from_run, run_workflow_from_run
+
+        spectra = pd.read_csv(self.spectra)
+        pd.concat([spectra, spectra.assign(tissue="skin", reflectance=.6)]).to_csv(self.spectra, index=False)
+        pd.read_csv(self.samples).drop(columns=["ssc_brix", "tissue"]).to_csv(self.samples, index=False)
+        with self.assertRaisesRegex(ValueError, "tissue"):
+            spectrum_from_run(self.root, quantity="measured_reflectance")
+        choice = dict(quantity="measured_reflectance", tissue="skin")
+        data = spectrum_from_run(self.root, **choice)
+        self.assertIsNone(data.y)
+        self.assertEqual(data.X.tolist(), [[.6, .6]])
+        output = build_visualizations(self.root, **choice)
+        self.assertTrue((output / "spectra_overview.png").is_file())
+        self.assertEqual(json.loads((output / "visualization_manifest.json").read_text())["tissue"], "skin")
+        with self.assertRaisesRegex(ValueError, "target"):
+            run_workflow_from_run(self.root, self.root / "bad", **choice)
+        self.assertFalse((self.root / "bad").exists())
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -11,8 +11,7 @@ namespace {
 fruitsim::SimulationProblem comparison_problem()
 {
     fruitsim::SimulationProblem problem{
-        fruitsim::LayeredSphere{{0, 0, 0},
-            {{"core", 3.0}, {"flesh", 9.0}, {"skin", 10.0}}},
+        fruitsim::LayeredSphere{{0, 0, 0}, {3.0, 9.0, 10.0}}, {"core", "flesh", "skin"},
     };
     problem.source.position_mm = {0, 0, -12};
     problem.source.direction = {0, 0, 1};
@@ -76,7 +75,20 @@ int main()
     fruitsim::CpuTransportBackend cpu_backend;
     fruitsim::CudaTransportBackend cuda_backend;
     const auto cpu = cpu_backend.run(problem).wavelengths.front();
-    const auto gpu = cuda_backend.run(problem).wavelengths.front();
+    const auto run = cuda_backend.run(problem);
+    assert(run.complete_for(problem));
+    const auto& gpu = run.wavelengths.front();
+    auto pencil = problem;
+    pencil.source.type = "pencil";
+    pencil.spectra[0].regions.back().refractive_index = 1.5;
+    pencil.execution.photons_per_wavelength = 16;
+    pencil.scoring.trajectory_limit = 8;
+    const auto traced = cuda_backend.run(pencil);
+    assert(traced.complete_for(pencil));
+    assert(!traced.wavelengths.front().trajectories.empty());
+    for (const auto& point : traced.wavelengths.front().trajectories) {
+        assert(point.detector_accepted && point.detector_accepted_at_event);
+    }
     const auto gpu_repeat = cuda_backend.run(problem).wavelengths.front();
 
     assert_energy(cpu);

@@ -1,0 +1,10 @@
+node_modules/
+viewer.js
+data.json
+Fruitsim-Studio.html
+*.png
+audit.json
+static/
+runs/
+__pycache__/
+seed-pairs.csv

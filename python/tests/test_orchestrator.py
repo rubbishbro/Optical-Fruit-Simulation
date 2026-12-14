@@ -425,6 +425,54 @@ class OrchestratorProcessLifetimeTests(unittest.TestCase):
 
         asyncio.run(scenario())
 
+    def test_failed_reap_interrupts_output_wait(self):
+        async def scenario():
+            with tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                events = []
+                pid_file = root / "pid"
+                runner = _make_orchestrator(
+                    root, events, timeout_seconds=120,
+                    command_factory=_sleeping_factory(pid_file, 30),
+                )
+
+                async def cannot_reap(process):
+                    return False
+
+                runner._terminate_and_reap = cannot_reap
+                runner.accept_start(make_command("run.start", {"mode": "math"}, run_id="blocked"))
+                try:
+                    await _wait_for_pid(pid_file)
+                    runner.accept_cancel(make_command("run.cancel", {}, run_id="blocked"))
+                    await _wait_until(lambda: events[-1]["kind"] == "run_failed", timeout=2)
+                    self.assertEqual(events[-1]["payload"]["error_code"], "cancellation_failed")
+                    self.assertIn("blocked", runner._processes)
+                finally:
+                    del runner._terminate_and_reap
+                    await runner.close()
+                terminals = [e for e in events if e["kind"] in ("run_failed", "run_cancelled")]
+                self.assertEqual(len(terminals), 1)
+
+        asyncio.run(scenario())
+
+    def test_zero_exit_does_not_override_failed_manifest(self):
+        async def scenario():
+            with tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                events = []
+                script = _partial_run_script(root / "runs", "rejected", root / "pid", 0)
+                runner = _make_orchestrator(
+                    root, events,
+                    command_factory=_run_child_factory(script + "run.fail('bad data')"),
+                )
+                runner.accept_start(make_command("run.start", {"mode": "math"}, run_id="rejected"))
+                await runner.wait("rejected")
+                self.assertEqual(events[-1]["kind"], "run_failed")
+                self.assertNotIn("run_completed", [e["kind"] for e in events])
+                await runner.close()
+
+        asyncio.run(scenario())
+
     def test_cancellation_failure_reports_failed_not_cancelled(self) -> None:
         async def scenario() -> None:
             with tempfile.TemporaryDirectory() as directory:
@@ -452,7 +500,10 @@ class OrchestratorProcessLifetimeTests(unittest.TestCase):
                 self.assertEqual(final["payload"]["error_code"], "cancellation_failed")
                 self.assertFalse(final["payload"]["process_reaped"])
                 self.assertNotIn("run_cancelled", [event["kind"] for event in published])
+                # Failure is now reported before the child exits. Restore real cleanup.
+                del orchestrator._terminate_and_reap
                 await orchestrator.close()
+                self.assertNotIn("no-reap", orchestrator._processes)
 
         asyncio.run(scenario())
 

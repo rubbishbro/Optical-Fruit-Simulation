@@ -12,6 +12,7 @@
 #include <memory>
 #include <nlohmann/json.hpp>
 #include <numeric>
+#include <optional>
 #include <sstream>
 #include <stdexcept>
 #include <string>
@@ -24,7 +25,7 @@ struct Arguments {
     std::filesystem::path config;
     std::filesystem::path output = "results/fruitsim";
     std::uint64_t photons = 0;
-    std::uint64_t seed = 0;
+    std::optional<std::uint64_t> seed;
     std::size_t threads = 0;
     std::string backend;
     std::vector<double> ring_radii_mm;
@@ -37,7 +38,7 @@ void usage()
            "[--threads N] [--backend cpu|cuda]\n"
         << "fruitsim_cli scan-ring --config FILE --ring-radii 1,2,3,5,8,10,12,15 "
            "[--output DIR] [--photons N] [--backend cpu|cuda]\n"
-        << "fruitsim_cli validate --config FILE\n"
+        << "fruitsim_cli validate --config FILE [--backend cpu|cuda]\n"
         << "fruitsim_cli devices\n";
 }
 
@@ -104,21 +105,21 @@ int main(int argc, char** argv)
             return 0;
         }
         if (args.config.empty()) throw std::invalid_argument("--config is required");
-        if (args.command == "validate") {
-            fruitsim::validate_simulation_config(args.config);
-            std::cout << "configuration is valid: " << args.config << '\n';
-            return 0;
-        }
-        if (args.command != "run" && args.command != "scan-ring") {
+        if (args.command != "run" && args.command != "scan-ring" && args.command != "validate") {
             usage();
             throw std::invalid_argument("Unknown command: " + args.command);
         }
 
         auto problem = fruitsim::load_simulation_config(args.config);
         if (args.photons > 0) problem.execution.photons_per_wavelength = args.photons;
-        if (args.seed > 0) problem.execution.seed = args.seed;
+        if (args.seed) problem.execution.seed = *args.seed;
         if (args.threads > 0) problem.execution.threads = args.threads;
         if (!args.backend.empty()) problem.execution.backend = args.backend;
+        problem.validate_backend(problem.execution.backend);
+        if (args.command == "validate") {
+            std::cout << "configuration is valid: " << args.config << '\n';
+            return 0;
+        }
         auto backend = make_backend(problem.execution.backend);
         if (args.command == "scan-ring") {
             if (problem.source.type != "ring") {
@@ -127,7 +128,14 @@ int main(int argc, char** argv)
             if (args.ring_radii_mm.empty()) {
                 throw std::invalid_argument("scan-ring requires --ring-radii");
             }
+            auto scan_problem = problem;
+            for (const double radius : args.ring_radii_mm) {
+                scan_problem.source.ring_radius_mm = radius;
+                scan_problem.validate();
+            }
             std::filesystem::create_directories(args.output);
+            const auto digest = fruitsim::write_effective_config(problem, problem.execution.backend,
+                args.output / "ring_scan_config.json");
             std::ofstream scan(args.output / "ring_scan.csv");
             if (!scan) throw std::runtime_error("Cannot create ring_scan.csv");
             scan << std::setprecision(12)
@@ -137,15 +145,15 @@ int main(int argc, char** argv)
                     "detected_penetration_mean_mm,detected_penetration_median_mm,"
                     "weighted_mean_total_path_mm,weighted_mean_skin_path_mm,"
                     "weighted_mean_flesh_path_mm,skin_path_fraction,flesh_path_fraction";
-            for (const auto& layer : problem.domain.layers()) {
-                scan << ",weighted_mean_path_" << layer.name
-                     << "_mm,path_fraction_" << layer.name;
+            for (std::size_t region = 0; region < problem.region_count(); ++region) {
+                const auto& name = problem.region_name(region);
+                scan << ",weighted_mean_path_" << name << "_mm,path_fraction_" << name;
             }
             scan << '\n';
             for (const double radius : args.ring_radii_mm) {
                 problem.source.ring_radius_mm = radius;
-                problem.validate();
                 const auto scan_result = backend->run(problem);
+                if (!scan_result.complete_for(problem)) throw std::runtime_error("Incomplete ring scan");
                 for (const auto& wavelength : scan_result.wavelengths) {
                     scan << radius << ',' << wavelength.wavelength_nm << ','
                          << wavelength.photons << ',' << wavelength.detected_photon_count << ','
@@ -169,11 +177,21 @@ int main(int argc, char** argv)
                 }
                 std::cerr << "completed ring radius " << radius << " mm\n";
             }
+            scan.close();
+            if (!scan) throw std::runtime_error("Cannot finish ring_scan.csv");
             nlohmann::json scan_manifest{
                 {"schema_version", 1},
                 {"software", "fruitsim"},
-                {"software_version", "0.5.0"},
+                {"software_version", FRUITSIM_VERSION},
+                {"compiler", FRUITSIM_COMPILER},
+                {"planned_wavelengths", problem.spectra.size()},
+                {"planned_photons_per_wavelength", problem.execution.photons_per_wavelength},
+                {"total_photons", problem.execution.photons_per_wavelength
+                    * problem.spectra.size() * args.ring_radii_mm.size()},
                 {"config", args.config.string()},
+                {"effective_config", "ring_scan_config.json"},
+                {"effective_config_sha256", digest},
+                {"status", "completed"},
                 {"backend", problem.execution.backend},
                 {"seed", problem.execution.seed},
                 {"photons_per_wavelength", problem.execution.photons_per_wavelength},

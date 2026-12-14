@@ -1,13 +1,13 @@
 #include "fruitsim/io/config_loader.hpp"
+#include "snapshot.hpp"
 #include "fruitsim/io/statistical_shape_loader.hpp"
-#include "fruitsim/transport/monte_carlo.hpp"
-#include "fruitsim/geometry/mesh_geometry.hpp"
+#include "fruitsim/transport/detector.hpp"
 
-#include <algorithm>
+#include <cmath>
 #include <fstream>
-#include <memory>
 #include <nlohmann/json.hpp>
 #include <stdexcept>
+#include <sstream>
 
 namespace fruitsim {
 
@@ -42,6 +42,95 @@ OpticalProperties read_properties(const Json& value, const std::string& context)
     return properties;
 }
 
+StatisticalShapeMesh read_surface(const Json& surface)
+{
+    StatisticalShapeMesh mesh;
+    const auto& vertices = surface.at("vertices_mm");
+    const auto& faces = surface.at("faces");
+    if (!vertices.is_array() || !faces.is_array()) {
+        throw std::invalid_argument("Mesh vertices_mm and faces must be arrays");
+    }
+    for (const auto& vertex : vertices) {
+        mesh.vertices_mm.push_back(read_vec3(vertex, "mesh vertex"));
+    }
+    for (const auto& face : faces) {
+        if (!face.is_array() || face.size() != 3) {
+            throw std::invalid_argument("Mesh faces must be triangles");
+        }
+        for (const auto& index : face) {
+            if (!index.is_number_unsigned() || index.get<std::uint64_t>() >= vertices.size()) {
+                throw std::invalid_argument("Invalid mesh vertex index");
+            }
+        }
+        mesh.faces.push_back(face.get<std::array<std::size_t, 3>>());
+    }
+    return mesh;
+}
+
+MeshGeometry read_mesh(const Json& domain, const Vec3& center,
+    const std::filesystem::path& directory, MeshSampling& sampling)
+{
+    if (domain.contains("model") == domain.contains("surfaces")) {
+        throw std::invalid_argument("statistical_mesh requires exactly one of model or surfaces");
+    }
+    sampling = {domain.value("shape_seed", std::uint64_t{42}),
+        domain.value("shape_sample_id", std::uint64_t{0}),
+        domain.value("active_modes", std::size_t{0}), domain.value("sigma_clip", 3.0),
+        domain.value("skin_thickness_mm", 1.0), domain.value("model_sha256", std::string{})};
+    if (domain.contains("surfaces")) {
+        const auto& surfaces = domain.at("surfaces");
+        return {read_surface(surfaces.at("outer")), read_surface(surfaces.at("inner")), center};
+    }
+
+    std::filesystem::path path = domain.at("model").get<std::string>();
+    if (path.is_relative()) path = directory / path;
+    std::ifstream file(path, std::ios::binary);
+    if (!file) throw std::runtime_error("Cannot open statistical shape: " + path.string());
+    std::ostringstream bytes;
+    bytes << file.rdbuf();
+    sampling.model_sha256 = sha256(bytes.str());
+    std::istringstream stream(bytes.str());
+    const auto shape = read_statistical_fuji_shape(stream);
+    auto outer = shape.sample_random(sampling.seed, sampling.sample_id,
+        sampling.active_modes, sampling.sigma_clip);
+    // The model samples local coordinates. Both surfaces live in world space.
+    for (auto& vertex : outer.vertices_mm) vertex += center;
+    return MeshGeometry::from_radial_shell(std::move(outer), center, sampling.skin_thickness_mm);
+}
+
+SimulationProblem read_domain(const Json& domain, const std::filesystem::path& config_directory)
+{
+    const auto type = domain.value("type", std::string{});
+    if (type != "layered_sphere" && type != "statistical_mesh") {
+        throw std::invalid_argument("domain.type must be layered_sphere or statistical_mesh");
+    }
+    const Vec3 center = read_vec3(
+        domain.value("center_mm", Json::array({0.0, 0.0, 0.0})), "domain.center_mm");
+    const auto& layers = domain.at("layers_inner_to_outer");
+    std::vector<std::string> names;
+    for (const auto& layer : layers) {
+        names.push_back(layer.at("name").get<std::string>());
+    }
+
+    if (type == "statistical_mesh") {
+        if (names.size() != MeshGeometry::region_count()) {
+            throw std::invalid_argument("statistical_mesh currently requires flesh and skin layers");
+        }
+        MeshSampling sampling{};
+        SimulationProblem problem{read_mesh(domain, center, config_directory, sampling), std::move(names)};
+        if (!domain.contains("surfaces") || !sampling.model_sha256.empty()) {
+            problem.metadata.mesh_sampling = sampling;
+        }
+        return problem;
+    }
+
+    std::vector<double> radii;
+    for (const auto& layer : layers) {
+        radii.push_back(layer.value("outer_radius_mm", 1.0));
+    }
+    return {LayeredSphere{center, std::move(radii)}, std::move(names)};
+}
+
 } // namespace
 
 SimulationProblem load_simulation_config(const std::filesystem::path& path)
@@ -57,58 +146,7 @@ SimulationProblem load_simulation_config(const std::filesystem::path& path)
     }
 
     const auto& domain_json = root.at("domain");
-    const std::string domain_type = domain_json.value("type", std::string{});
-    if (domain_type != "layered_sphere" && domain_type != "statistical_mesh") {
-        throw std::invalid_argument(
-            "domain.type must be layered_sphere or statistical_mesh");
-    }
-    std::vector<SphereLayer> layers;
-    const auto& layer_json = domain_json.at("layers_inner_to_outer");
-    for (const auto& layer : layer_json) {
-        layers.push_back({layer.at("name").get<std::string>(),
-            layer.value("outer_radius_mm", 1.0)});
-    }
-    if (layers.empty() || (domain_type == "statistical_mesh" && layers.size() != 2)) {
-        throw std::invalid_argument("statistical_mesh currently requires flesh and skin layers");
-    }
-    std::shared_ptr<MeshGeometry> mesh_geometry;
-    const Vec3 center = read_vec3(
-        domain_json.value("center_mm", Json::array({0.0, 0.0, 0.0})), "domain.center_mm");
-    if (domain_type == "statistical_mesh") {
-        std::filesystem::path model_path = domain_json.at("model").get<std::string>();
-        if (model_path.is_relative()) model_path = path.parent_path() / model_path;
-        const auto shape = load_statistical_fuji_shape(model_path);
-        const auto outer = shape.sample_random(
-            domain_json.value("shape_seed", std::uint64_t{42}),
-            domain_json.value("shape_sample_id", std::uint64_t{0}),
-            domain_json.value("active_modes", std::size_t{0}),
-            domain_json.value("sigma_clip", 3.0));
-        const double skin_thickness = domain_json.value("skin_thickness_mm", 1.0);
-        if (skin_thickness <= 0.0) {
-            throw std::invalid_argument("domain.skin_thickness_mm must be positive");
-        }
-        StatisticalShapeMesh inner = outer;
-        for (std::size_t index = 0; index < outer.vertices_mm.size(); ++index) {
-            const Vec3 offset = outer.vertices_mm[index] - center;
-            const double radius = offset.norm();
-            if (radius <= skin_thickness) {
-                throw std::invalid_argument("skin thickness exceeds sampled mesh radius");
-            }
-            inner.vertices_mm[index] = center
-                + offset * ((radius - skin_thickness) / radius);
-        }
-        double maximum_radius = 0.0;
-        for (const auto& vertex : outer.vertices_mm) {
-            maximum_radius = std::max(maximum_radius, (vertex - center).norm());
-        }
-        layers[0].outer_radius_mm = std::max(0.1, maximum_radius - skin_thickness);
-        layers[1].outer_radius_mm = maximum_radius;
-        mesh_geometry = std::make_shared<MeshGeometry>(outer, std::move(inner), center);
-    }
-
-    SimulationProblem problem{
-        LayeredSphere{center, std::move(layers)}, mesh_geometry,
-    };
+    auto problem = read_domain(domain_json, path.parent_path());
     problem.exterior_refractive_index = domain_json.value("exterior_refractive_index", 1.0);
 
     const auto& session = root.at("session");
@@ -134,6 +172,13 @@ SimulationProblem load_simulation_config(const std::filesystem::path& path)
         problem.execution.roulette_survival = roulette.value("survival_probability", 0.1);
     }
 
+    // Re-normalizing a saved unit vector may change its last bit and the photon path.
+    const auto read_direction = [normalized = session.value("normalized_directions", false)](
+        const Json& value, const char* field) {
+        const auto v = read_vec3(value, field);
+        if (normalized && std::abs(v.norm() - 1.0) < 1.e-12) return v;
+        return v.normalize();
+    };
     const auto& source = root.at("source");
     problem.source.type = source.value("type", std::string{});
     if (problem.source.type != "pencil" && problem.source.type != "gaussian"
@@ -142,8 +187,8 @@ SimulationProblem load_simulation_config(const std::filesystem::path& path)
     }
     if (problem.source.type == "ring") {
         problem.source.position_mm = read_vec3(source.at("center_mm"), "source.center_mm");
-        problem.source.ring_plane_normal = read_vec3(
-            source.at("plane_normal"), "source.plane_normal").normalize();
+        problem.source.ring_plane_normal = read_direction(
+            source.at("plane_normal"), "source.plane_normal");
         problem.source.ring_radius_mm = source.at("ring_radius_mm").get<double>();
         problem.source.ring_width_mm = source.value("ring_width_mm", 0.0);
         problem.source.direction_mode = source.value("direction_mode", std::string{"fixed"});
@@ -152,20 +197,19 @@ SimulationProblem load_simulation_config(const std::filesystem::path& path)
             problem.source.ring_width_mm > 0.0 ? std::string{"uniform_area"}
                                                : std::string{"uniform_azimuth"});
         if (problem.source.direction_mode == "aim_at") {
+            const auto& center = problem.geometry().center();
             problem.source.target_mm = read_vec3(
-                source.value("target_mm", Json::array({
-                    problem.domain.center().x(), problem.domain.center().y(),
-                    problem.domain.center().z()})),
+                source.value("target_mm", Json::array({center.x(), center.y(), center.z()})),
                 "source.target_mm");
             problem.source.direction = (problem.source.target_mm
                 - problem.source.position_mm).normalize();
         } else {
-            problem.source.direction = read_vec3(
-                source.at("direction"), "source.direction").normalize();
+            problem.source.direction = read_direction(
+                source.at("direction"), "source.direction");
         }
     } else {
         problem.source.position_mm = read_vec3(source.at("position_mm"), "source.position_mm");
-        problem.source.direction = read_vec3(source.at("direction"), "source.direction").normalize();
+        problem.source.direction = read_direction(source.at("direction"), "source.direction");
         problem.source.gaussian_sigma_mm = source.value("sigma_mm", 0.0);
     }
 
@@ -177,8 +221,8 @@ SimulationProblem load_simulation_config(const std::filesystem::path& path)
             problem.detector.type = detector.value("type", std::string{"circular"});
             problem.detector.center_mm = read_vec3(
                 detector.at("center_mm"), "instrument.detector.center_mm");
-            problem.detector.axis = read_vec3(
-                detector.at("axis"), "instrument.detector.axis").normalize();
+            problem.detector.axis = read_direction(
+                detector.at("axis"), "instrument.detector.axis");
             problem.detector.radius_mm = detector.at("radius_mm").get<double>();
             const bool has_na = detector.contains("numerical_aperture");
             const bool has_angle = detector.contains("acceptance_half_angle_deg");
@@ -204,7 +248,7 @@ SimulationProblem load_simulation_config(const std::filesystem::path& path)
     const auto& scoring = root.value("scoring", Json::object());
     problem.scoring.radial_bins = scoring.value("radial_bins", std::size_t{32});
     problem.scoring.radial_max_mm = scoring.value(
-        "radial_max_mm", problem.domain.outer_radius_mm());
+        "radial_max_mm", problem.geometry().outer_radius_mm());
     problem.scoring.grid_size = scoring.value("grid_size", std::size_t{0});
     problem.scoring.depth_bins = scoring.value("depth_bins", std::size_t{64});
     problem.scoring.trajectory_limit = scoring.value("trajectory_limit", std::size_t{0});
@@ -217,10 +261,11 @@ SimulationProblem load_simulation_config(const std::filesystem::path& path)
         SpectralMedium medium;
         medium.wavelength_nm = spectral.at("wavelength_nm").get<double>();
         const auto& regions = spectral.at("regions");
-        for (const auto& layer : problem.domain.layers()) {
+        medium.regions.reserve(problem.region_count());
+        for (std::size_t region = 0; region < problem.region_count(); ++region) {
+            const auto& name = problem.region_name(region);
             medium.regions.push_back(read_properties(
-                regions.at(layer.name), layer.name + " at "
-                    + std::to_string(medium.wavelength_nm) + " nm"));
+                regions.at(name), name + " at " + std::to_string(medium.wavelength_nm) + " nm"));
         }
         problem.spectra.push_back(std::move(medium));
     }
@@ -231,7 +276,8 @@ SimulationProblem load_simulation_config(const std::filesystem::path& path)
 
 void validate_simulation_config(const std::filesystem::path& path)
 {
-    (void)load_simulation_config(path);
+    const auto problem = load_simulation_config(path);
+    problem.validate_backend(problem.execution.backend);
 }
 
 } // namespace fruitsim

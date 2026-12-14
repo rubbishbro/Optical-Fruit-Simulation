@@ -9,12 +9,10 @@ from unittest.mock import patch
 
 import numpy as np
 
-import fruitsim_ml.workflow as workflow
+from fruitsim_ml import chemometrics
 from fruitsim_ml.workflow import (
-    DataKind,
     EvaluationResult,
     ExperimentRun,
-    FeatureAnalysisResult,
     FeatureSelectionSpec,
     MethodSpec,
     ModelResult,
@@ -53,7 +51,7 @@ def make_spectrum(*, display_label: str = "A", groups: np.ndarray | None = None)
             "dataset_id": "controlled-synthetic-v1",
             "source_id": "unit-test-generator-1204",
             "source_type": "synthetic_math",
-            "target_name": "ssc_brix",
+            "target_name": "synthetic_ssc_proxy",
             "groups": np.asarray(groups),
             "display": {"label": display_label},
         },
@@ -273,7 +271,7 @@ class WorkflowCorrectnessTests(unittest.TestCase):
 
     # E. Leakage
     def test_pca_fit_uses_only_fit_indices(self) -> None:
-        real_pca = workflow.PCA
+        real_pca = chemometrics.PCA
         fit_row_counts: list[int] = []
 
         class SpyPCA:
@@ -290,7 +288,7 @@ class WorkflowCorrectnessTests(unittest.TestCase):
             def transform(self, X: np.ndarray) -> np.ndarray:
                 return self.inner.transform(X)
 
-        with patch.object(workflow, "PCA", SpyPCA):
+        with patch.object(chemometrics, "PCA", SpyPCA):
             PipelineEngine()._stage_run(
                 Stage.FEATURE_ANALYSIS, [MethodSpec("pca", {"n_components": 3})], self.spectrum,
                 {"fit_indices": list(range(20))}, 1, "data", "pca-spy",
@@ -298,9 +296,9 @@ class WorkflowCorrectnessTests(unittest.TestCase):
         self.assertEqual(fit_row_counts, [20])
 
     def test_cars_and_plsr_never_fit_validation_rows(self) -> None:
-        controlled = make_spectrum()
+        controlled = make_spectrum(groups=np.repeat(np.arange(5), 6))
         controlled.X[24:] = 1_000_000.0
-        real_pls = workflow.PLSRegression
+        real_pls = chemometrics.PLSRegression
         fitted_matrices: list[np.ndarray] = []
 
         class SpyPLS:
@@ -320,7 +318,7 @@ class WorkflowCorrectnessTests(unittest.TestCase):
 
         fit = list(range(24))
         validation = list(range(24, 30))
-        with patch.object(workflow, "PLSRegression", SpyPLS):
+        with patch.object(chemometrics, "PLSRegression", SpyPLS):
             cars, _ = PipelineEngine()._stage_run(
                 Stage.FEATURE_ANALYSIS,
                 [MethodSpec("cars", {"iterations": 3, "min_features": 5, "decay": 0.7, "pls_components": 2})],
@@ -341,8 +339,8 @@ class WorkflowCorrectnessTests(unittest.TestCase):
             self.spectrum.X[:, :8], self.spectrum.feature_names[:8], np.arange(8),
             self.spectrum.sample_ids, self.spectrum.y, self.spectrum.metadata,
         )
-        fit = list(range(0, len(selected.sample_ids), 2))
-        validation = list(range(1, len(selected.sample_ids), 2))
+        fit = [i for i, group in enumerate(selected.metadata["groups"]) if group % 2 == 0]
+        validation = [i for i, group in enumerate(selected.metadata["groups"]) if group % 2 == 1]
         model, model_stage = PipelineEngine()._stage_run(
             Stage.MODELING, [MethodSpec("plsr", {"n_components": 2})], selected,
             {"fit_indices": fit, "validation_indices": validation}, 91, "selected", "plsr-aligned",

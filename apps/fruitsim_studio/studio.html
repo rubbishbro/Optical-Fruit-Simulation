@@ -1,0 +1,51 @@
+<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Fruitsim · 三维光谱实验台</title>
+<style>@CSS@</style></head>
+<body>
+<header><div class="wrap top"><div class="brand"><svg viewBox="0 0 40 40" width="37" height="37" fill="none" aria-hidden="true">
+<path d="M19 9C18 4 12 3 9 3c1 5 5 8 10 6Z" fill="#80ad39"/><path d="M21 11C21 4 27 1 34 2c-2 7-6 10-13 9Z" fill="#08775d"/>
+<path d="M20 14C10 9 2 15 5 25c2 8 10 12 15 12s13-4 15-12c3-10-5-16-15-11Z" fill="#006b56"/>
+<path d="M5 21c10-4 20 7 30 0M6 26c11-3 18 7 28 0M10 31c8-2 13 5 20 0" stroke="white" stroke-width="1.6"/></svg>Fruitsim</div>
+<nav aria-label="观察模式">
+<button data-mode="rig">装置预览</button><button data-mode="section">几何剖面</button><button data-mode="photon">光子轨迹</button><button data-mode="density">路径密度</button><i></i><button data-mode="lab">算法教学</button>
+</nav>
+<div class="tools"><span id="status">离线实验</span><button id="openRun" hidden>读取 Run</button><button id="help" title="数据与操作说明" aria-label="数据与操作说明">?</button></div></div></header>
+<main class="wrap" id="desk">
+<div class="between intro"><div><div class="flex"><h1 id="heading"></h1><span class="chip" id="chip"></span></div><p id="sub"></p></div>
+<div class="flex" id="switch"><button id="draft" hidden>新建草稿</button><button id="loadTraces" hidden>载入接收轨迹</button><small id="traceNote" role="status"></small><span>光环半径</span><div class="pill" id="ringList"></div></div>
+<button class="primary" id="go">查看物理剖面　→</button></div>
+<div class="board">
+<section class="card stage" id="stage"><div id="view"></div><canvas id="labels"></canvas>
+<div id="topline"><div id="tag"></div><div class="viewtools"><button id="minus" title="缩小">−</button><button id="plus" title="放大">＋</button><button id="reset" title="重置视角">复位</button><button id="expand" aria-label="放大视图" title="放大视图"><svg width="16" height="16" viewBox="0 0 20 20"><path d="M2 7V2H7M13 2H18V7M18 13V18H13M7 18H2V13" fill="none" stroke="currentColor" stroke-width="1.6"/></svg></button></div></div>
+<div id="empty" hidden></div><div id="fallback" hidden><h2>三维视图暂不可用</h2><p id="reason"></p><button id="fallback2d">打开二维探测回放</button></div>
+<div class="floor"><div id="key"></div><span id="gesture">拖动旋转　·　滚轮缩放　·　右键平移</span></div>
+<div id="transport" hidden><input id="progress" aria-label="光子事件" type="range" min="0" step="1"><div class="between"><span id="clock"></span><div class="flex"><button id="back" title="上一事件">‹</button><button id="play">播放</button><button id="forward" title="下一事件">›</button></div>
+<select id="speed" aria-label="回放速度"><option value=".25">0.25×</option><option value=".5">0.5×</option><option value="1" selected>1×</option><option value="2">2×</option></select></div></div>
+</section>
+<aside class="card">
+<section id="setup"></section>
+<section id="reading"></section>
+<section class="notice"><p id="tip"></p><button id="explain">计算与数据来源　↗</button></section>
+</aside>
+<section class="card lower"><div class="between"><h2 id="chartHeading"></h2><span id="legend"></span></div><canvas id="plot" aria-label="波长选择与光谱对照图"></canvas><div id="waveList"></div></section>
+</div>
+</main>
+<iframe title="互动算法实验台" id="lab" hidden></iframe>
+<dialog id="draftDialog">
+<div class="between"><h2>光环半径 · 受控实验草稿</h2><button id="closeDraft" aria-label="关闭">✕</button></div>
+<p id="draftSource"></p>
+<div class="flex"><label>新 Run ID <input id="draftId" maxlength="96"></label><label>半径 (mm) <input id="draftRadius" type="number" min="0.25" step="any"></label></div>
+<svg id="draftPlot" viewBox="0 0 380 155" role="img" aria-label="光环与探测器正投影示意">
+<g transform="translate(90 77)" fill="none"><circle id="sensorCircle" fill="#b6dfdb"/><circle id="oldCircle" stroke="#537e94" stroke-width="2" stroke-dasharray="5 5"/><circle id="newCircle" stroke="#00755f" stroke-width="3"/></g>
+<text x="190" y="52" fill="#537e94">虚线 · 原光环</text><text x="190" y="84" fill="#00755f">草稿 · <tspan id="radiusLabel"></tspan></text><text x="190" y="116" fill="#46646a">圆心 · 探测面投影</text></svg>
+<p>此处仅预览几何。下方命令在本机检查草稿，运行时需指定实际 Run 目录和 CLI 路径。追加 <code>--execute</code> 才会计算并生成新实验。</p>
+<pre id="draftCommand"></pre>
+</dialog>
+<dialog id="runs"><div class="between"><h2>读取已完成的物理实验</h2><button id="closeRuns" aria-label="关闭">✕</button></div>
+<p>从本站的只读接口读取单样本物理 Run。先校验配置和仪器表，接收轨迹可单独加载。算法课仍使用独立合成案例。</p>
+<form id="requestRun"><label>Run ID　<input id="runId" required maxlength="96" placeholder="traced-05"></label> <button class="primary">读取实验</button></form>
+<p id="runMessage" role="status"></p><button id="offline">返回内置实验</button></dialog>
+<dialog id="dialog"><div class="between"><h2 id="dhead"></h2><button id="dismiss" aria-label="关闭">✕</button></div><div id="body"></div></dialog>
+<script id="source" type="application/json">@DATA@</script>
+<script>@VIEWER@</script>
+<script>@APP@</script>
+</body></html>

@@ -3,12 +3,15 @@ from __future__ import annotations
 import numpy as np
 import pandas as pd
 
+from .data import check_sample_labels
+
 
 def _pivot(frame: pd.DataFrame, column: str) -> pd.DataFrame:
     return frame.pivot(index="sample_id", columns="wavelength_nm", values=column).sort_index(axis=1)
 
 
 def build_feature_matrix(frame: pd.DataFrame, feature_set: str):
+    check_sample_labels(frame)
     mua = _pivot(frame, "mu_a_mm_inv")
     musp = _pivot(frame, "mu_s_prime_mm_inv")
     if feature_set == "mu_a":
@@ -38,6 +41,6 @@ def build_feature_matrix(frame: pd.DataFrame, feature_set: str):
 
     labels = frame.groupby("sample_id", sort=True)["ssc_brix"].first().reindex(matrix.index)
     groups = frame.groupby("sample_id", sort=True)["batch_id"].first().reindex(matrix.index)
-    if matrix.isna().any().any() or labels.isna().any():
+    if not np.isfinite(matrix.to_numpy(dtype=float)).all():
         raise ValueError("Feature table has missing wavelength or SSC values")
     return matrix.to_numpy(dtype=float), labels.to_numpy(dtype=float), groups.to_numpy(), matrix.index.to_numpy(), names

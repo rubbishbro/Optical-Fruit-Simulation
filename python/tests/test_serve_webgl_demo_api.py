@@ -194,6 +194,14 @@ class RunsApiHttpTests(unittest.TestCase):
         self.assertEqual(status, 503)
         self.assertEqual(json.loads(body)["error"], "run_unreadable")
 
+    def test_stale_success_is_not_served(self):
+        server = self._server()
+        _make_run(self.runs_root, "old", status="generating_data", status_overrides={"state": "completed"})
+        _make_run(self.runs_root, "stale", manifest_overrides={"status_snapshot": {"state": "completed"}})
+        for name in ("old", "stale"):
+            for suffix in ("", "/artifacts/samples"):
+                self.assertEqual(_request(f"{server.base}/api/runs/{name}{suffix}")[0], 503)
+
     def test_incomplete_run_is_flagged_not_faked(self) -> None:
         server = self._server()
         _make_run(self.runs_root, "generating_run", status="generating_data")

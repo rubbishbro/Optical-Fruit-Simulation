@@ -27,3 +27,8 @@ if(FRUITSIM_ENABLE_CUDA)
     add_test(NAME fruitsim_cuda_tests COMMAND fruitsim_cuda_tests)
     set_tests_properties(fruitsim_cuda_tests PROPERTIES SKIP_RETURN_CODE 77)
 endif()
+
+add_executable(fruitsim_kernel_contract_tests test_kernel_contract.cpp)
+target_link_libraries(fruitsim_kernel_contract_tests PRIVATE fruitsim::io)
+fruitsim_set_warnings(fruitsim_kernel_contract_tests)
+add_test(NAME fruitsim_kernel_contract_tests COMMAND fruitsim_kernel_contract_tests)

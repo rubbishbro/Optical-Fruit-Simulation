@@ -65,8 +65,9 @@ def load_experimental_dataset(path: Path) -> CanonicalExperimentalDataset:
         )
     for required_path in missing_tables:
         raise ExperimentalDatasetLoadError(f"Missing experimental dataset file: {required_path}")
-    samples = pd.read_csv(samples_path)
-    spectra = pd.read_csv(spectra_path)
+    identifiers = {name: str for name in ("dataset_id", "sample_id", "measurement_id", "batch_id", "fruit_id")}
+    samples = pd.read_csv(samples_path, dtype=identifiers)
+    spectra = pd.read_csv(spectra_path, dtype=identifiers)
     # Validate structural identity before deriving the optional internal key;
     # malformed author mappings should produce our designed load error, not a
     # pandas KeyError from indexing sample_id.

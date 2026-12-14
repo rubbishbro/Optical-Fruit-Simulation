@@ -1,13 +1,14 @@
 from __future__ import annotations
 
 import csv
+import hashlib
 import json
 import subprocess
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from .run_manager import RunManager
+from .run_manager import RunManager, resolve_after_exit
 
 
 @dataclass(frozen=True)
@@ -53,7 +54,33 @@ def _copy_command_log(path: Path, command: list[str], completed: subprocess.Comp
     }, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
 
 
-def generate_physical_run(output_root: Path, run_id: str, config: PhysicalRunConfig) -> Path:
+def _verify_config(directory: Path, manifest: dict[str, Any], config: PhysicalRunConfig) -> Path | None:
+    if not {"status", "effective_config", "effective_config_sha256"}.intersection(manifest):
+        return None  # Legacy CLI output.
+    if manifest.get("status") != "completed":
+        raise RuntimeError("C++ simulation did not complete")
+    path = directory / "effective_config.json"
+    if manifest.get("effective_config") != path.name or not path.is_file():
+        raise RuntimeError("Missing C++ effective config")
+    data = path.read_bytes()
+    if hashlib.sha256(data).hexdigest() != manifest.get("effective_config_sha256"):
+        raise RuntimeError("C++ effective config SHA-256 mismatch")
+    effective = json.loads(data)
+    count = len(effective["spectra"])
+    if (not count or manifest.get("planned_wavelengths") != count
+            or manifest.get("wavelength_count") != count
+            or effective["session"]["seed"] != config.seed
+            or effective["session"]["photons_per_wavelength"] != config.photons
+            or manifest.get("planned_photons_per_wavelength") != config.photons
+            or manifest.get("total_photons") != count * config.photons):
+        raise RuntimeError("C++ simulation plan mismatch")
+    return path
+
+
+def generate_physical_run(
+    output_root: Path, run_id: str, config: PhysicalRunConfig, *,
+    parent_run_id: str | None = None, derived_config: dict[str, Any] | None = None,
+) -> Path:
     """Run the C++ CPU/CUDA CLI and package its result as a canonical Run."""
     config = PhysicalRunConfig(
         binary=Path(config.binary).resolve(),
@@ -71,10 +98,11 @@ def generate_physical_run(output_root: Path, run_id: str, config: PhysicalRunCon
         config.seed,
         ["simulate", "postprocess"],
         backend=config.backend,
+        parent_run_id=parent_run_id,
         configuration={
             "provider": "fruitsim_pipeline.physical_run",
             "binary": str(config.binary),
-            "config": str(config.config),
+            "config": derived_config if derived_config is not None else str(config.config),
             "photons": config.photons,
             "threads": config.threads,
             "backend": config.backend,
@@ -83,8 +111,9 @@ def generate_physical_run(output_root: Path, run_id: str, config: PhysicalRunCon
     )
     simulation_dir = run.root / "simulation" / "cpp"
     simulation_dir.mkdir(parents=True, exist_ok=True)
+    input_path = config.config if derived_config is None else simulation_dir / "ring_input.json"
     command = [
-        str(config.binary), "run", "--config", str(config.config),
+        str(config.binary), "run", "--config", str(input_path),
         "--output", str(simulation_dir), "--photons", str(config.photons),
         "--seed", str(config.seed), "--threads", str(config.threads),
         "--backend", config.backend,
@@ -92,6 +121,9 @@ def generate_physical_run(output_root: Path, run_id: str, config: PhysicalRunCon
     command_log = run.root / "simulation" / "cpp_command.json"
     try:
         run.set_state("validating", stage="cpp_configuration")
+        if derived_config is not None:
+            input_path.write_text(json.dumps(derived_config, allow_nan=False, indent=2), encoding="utf-8")
+            run.add_artifact("ring_input", input_path, role="simulation_provenance", media_type="application/json")
         run.set_state("queued", stage="cpp_worker")
         run.set_state("simulating", stage="monte_carlo", completed=0, total=config.photons)
         run.log("simulation_started", command=command)
@@ -104,6 +136,14 @@ def generate_physical_run(output_root: Path, run_id: str, config: PhysicalRunCon
                 f"{completed.stderr.strip()[-1000:]}"
             )
 
+        cpp_manifest = json.loads((simulation_dir / "manifest.json").read_text(encoding="utf-8"))
+        if cpp_manifest.get("seed") != config.seed:
+            raise RuntimeError(
+                f"C++ seed mismatch: requested {config.seed}, received {cpp_manifest.get('seed')}"
+            )
+        snapshot = _verify_config(simulation_dir, cpp_manifest, config)
+        if derived_config is not None and (snapshot is None or json.loads(snapshot.read_text()) != derived_config):
+            raise RuntimeError("Effective configuration drifted from the controlled draft")
         instrument_path = simulation_dir / "instrument.csv"
         summary_path = simulation_dir / "summary.csv"
         if not instrument_path.is_file() or not summary_path.is_file():
@@ -111,6 +151,13 @@ def generate_physical_run(output_root: Path, run_id: str, config: PhysicalRunCon
         instrument = _read_csv(instrument_path)
         if not instrument:
             raise RuntimeError("C++ instrument.csv contains no wavelength rows")
+
+        if snapshot is not None:
+            summary = _read_csv(summary_path)
+            if (len(summary) != cpp_manifest["planned_wavelengths"] or len(instrument) != len(summary)
+                    or any(int(row["photons"]) != config.photons for row in summary)
+                    or any(s["wavelength_nm"] != i["wavelength_nm"] for s, i in zip(summary, instrument))):
+                raise RuntimeError("C++ summary or instrument results are incomplete")
 
         sample_id = f"PHYS-{run_id}"
         sample_row = {
@@ -160,8 +207,15 @@ def generate_physical_run(output_root: Path, run_id: str, config: PhysicalRunCon
         run.set_state("postprocessing", stage="run_adapter")
         run.add_artifact("cpp_command", command_log, role="execution_log", media_type="application/json")
         run.add_artifact("cpp_manifest", simulation_dir / "manifest.json", role="simulation_provenance", media_type="application/json")
+        if snapshot is not None:
+            run.add_artifact("cpp_effective_config", snapshot, role="simulation_provenance",
+                             media_type="application/json")
         run.add_artifact("cpp_summary", summary_path, role="simulation_summary", media_type="text/csv")
         run.add_artifact("cpp_instrument", instrument_path, role="detector_spectrum", media_type="text/csv")
+        detector_rays = simulation_dir / "detector_rays.csv"
+        if detector_rays.is_file():
+            run.add_artifact("cpp_detector_rays", detector_rays, role="detector_trajectories",
+                             media_type="text/csv")
         run.add_artifact("cpp_instrument_regions", simulation_dir / "instrument_regions.csv", role="detector_path_statistics", media_type="text/csv")
         run.add_artifact("cpp_performance", simulation_dir / "performance.csv", role="performance", media_type="text/csv")
         run.add_artifact("physical_samples", run.root / "data" / "samples.csv", role="sample_table", media_type="text/csv", shape=[1])
@@ -169,6 +223,9 @@ def generate_physical_run(output_root: Path, run_id: str, config: PhysicalRunCon
         run.add_artifact("ml_input_long", run.root / "ml" / "input_long.csv", role="ml_input_pending_label", media_type="text/csv", shape=[len(spectral_rows)])
         run.complete(message="C++ Monte Carlo result adapted into canonical Run")
         return run.root
+    except KeyboardInterrupt:
+        resolve_after_exit(run.root, "cancelled", message="Interrupted by operator")
+        raise
     except Exception as exc:
         if not command_log.exists():
             command_log.write_text(json.dumps({"command": command, "error": str(exc)}, indent=2) + "\n", encoding="utf-8")
