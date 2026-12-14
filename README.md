@@ -1,12 +1,86 @@
-# fruitsim
+# Fruitsim · 果实光学与光谱建模实验台
 
-`fruitsim` is a modular C++17 Monte Carlo photon-transport platform for fruit optics, with a Python
-workflow for comparing SSC regression models. The bundled Golden Delicious configuration is
-synthetic and is **not valid for real SSC prediction**.
+[**下载离线版 HTML**](https://github.com/rubbishbro/Optical-Fruit-Simulation/releases/latest/download/Fruitsim-Studio.html) · [**下载部署包 ZIP**](https://github.com/rubbishbro/Optical-Fruit-Simulation/releases/latest/download/Fruitsim-Studio.zip) · [版本说明与校验文件](https://github.com/rubbishbro/Optical-Fruit-Simulation/releases/latest) · [实验手册](apps/fruitsim_studio/README.md) · [CLI reference](docs/cli.md)
 
-## Interactive teaching studio
+环形光源照向苹果时，探测器收到的光经过了哪些组织？换一种光谱预处理方法，模型在不同批次上都能预测得更准吗？Fruitsim 把这两个问题做成可交互的课堂实验。你可以逐个事件追踪光子，也可以暂停算法动画，用当前样本的数值验算公式。
 
-See the [Studio guide](apps/fruitsim_studio/README.md) for the offline teaching page, read-only Run viewer and controlled CPU ring experiment. In a source checkout, run these commands from the repository root with Node 22 and Python 3.11 or later.
+![Fruitsim 装置预览，展示苹果、环形灯具、中央探测器和两种光环半径的探测光谱](docs/images/studio.png)
+
+> **数据说明**　Blender 模型用于展示装置。内置光学实验由 C++ 蒙特卡洛内核在果皮、果肉双层球上计算。机器学习课程另用带合成标签的光谱数据。两组数据相互独立，不能用来判断真实苹果的可溶性固形物含量（SSC）。
+
+## 选择使用方式
+
+| 使用场景 | 需要什么 | 怎样打开 |
+| --- | --- | --- |
+| 课堂投影、个人自学 | 单文件 HTML、支持 WebGL 2 的浏览器 | 下载后双击，内置模型、光谱、轨迹和课程均可离线使用 |
+| 读取实验记录、对比样例 | ZIP、Python 3.11+ | 完整解压，启动下方的本地只读服务，无需安装 Python 第三方库 |
+| 部署到静态网站 | ZIP 内的 `static/index.html` | 只上传这个文件即可。静态网站保留内置课程，读取外部实验需要 Run 服务 |
+| 改变物理参数、重新训练 | [项目源码](https://github.com/rubbishbro/Optical-Fruit-Simulation) | 按下方源码说明构建需要的模块 |
+
+### 启动本地实验台
+
+在解压后的 `Fruitsim-Studio` 目录中，Windows 用户双击 `start.cmd`，macOS 或 Linux 用户运行 `sh start.sh`。打开 [http://127.0.0.1:8080/](http://127.0.0.1:8080/)，点「读取 Run」并输入下表中的编号。按 Ctrl+C 结束服务。
+
+| Run ID | 光环半径 | 900 nm 下的接收结果 | 适合观察 |
+| --- | ---: | --- | --- |
+| `traced-05` | 5 mm | 45 个，抽样保存 4 条轨迹 | 点「载入接收轨迹」，区分接收总数与已保存轨迹数 |
+| `ring-05` | 5 mm | 45 个，未保存接收轨迹 | 对照同一读数，观察仅有仪器表时能得到哪些信息 |
+| `trial-08` | 8 mm | 13 个，抽样保存 4 条轨迹 | 与 `traced-05` 比较，观察改变光环半径后的读数 |
+
+服务默认只监听本机。端口占用时运行 `python3 serve.py --port 8090`，Windows 可用 `py -3 serve.py --port 8090`。要读取自己的实验，加上 `--runs-root /path/to/runs`，指向包含多个 Run 的父目录。请勿将整个解压目录或 `runs/` 公开为静态网站。
+
+## 实验一 · 一条轨迹如何影响探测光谱？
+
+打开离线版的「光子轨迹」，选择 **5 mm、500 nm、光子 #114**。把进度拖到事件 15，此时光子刚进入果肉，径向深度为 1 mm。点击「同步查看二维投影」，对照入射、散射和出射事件。回到三维视图后，可以接着播放。
+
+| 单个光子的事件与权重 | 多条接收轨迹的空间分布 |
+| --- | --- |
+| ![光子 114 在事件 15 进入果肉](docs/images/photon.png) | ![900 nm 下接收轨迹的加权光程体素和深度分组](docs/images/density.png) |
+
+在 500 nm 这一组，20,000 个入射光子中有 60 个被接收。为什么图上的探测反射率是 **0.11127%**，而按个数算出的接收率是 **0.3%**？
+
+每个光子到达探测器时的权重不同。把仪器表中所有接收光子的出射权重相加，得到约 22.255，再除以发射总数即可复算图上的值。
+
+$$
+R_D(\lambda)=\frac{\sum_{i\in D(\lambda)}w_i}{N(\lambda)}
+=\frac{22.2549502178}{20\,000}\approx 0.11127\%
+$$
+
+切换到「路径密度」，可以查看接收轨迹在各体素中的加权光程。载入抽样 Run 时，空间图只覆盖已保存的轨迹，仪器总量仍从完整的 `instrument.csv` 读取。
+
+## 实验二 · 光谱处理能否改善每个批次的预测？
+
+「算法教学」沿着六个阶段组织了 **13 节交互课程**。固定案例包含 120 个样本、51 个波长。前四批共 80 个样本用于校准，最后两批共 40 个样本留作评估。
+
+| 阶段 | 可操作的内容 |
+| --- | --- |
+| 信号来源 | 从接收条件和出射权重推导探测反射率 |
+| 数据准备 | 查看原始光谱、样本编号和按批次划分的校准集与留出集 |
+| 光谱预处理 | 对比逐波长标准化、SG 局部多项式拟合与逐样本 SNV |
+| 特征工程 | 用 PCA 查看主成分得分，用 CARS 跟踪候选波长和交叉验证误差 |
+| 回归建模 | 分步查看 PLSR、MLR、SVR 和随机森林的预测过程 |
+| 评估与对比 | 对八条流程逐折比较，锁定选择后查看留出误差 |
+
+**先验算一个波长。** 在「特征工程 → PCA 主成分投影」选择样本 `SM-F00001`，把探针移到 840 nm。画面将 SNV 输入 0.7520 减去校准集均值 0.7323，得到 0.0197。继续播放可以看到载荷如何影响这一项对主成分得分的贡献。
+
+![PCA 动画中的中心化光谱、校准集均值、载荷曲线与数值代入](docs/images/pca.png)
+
+**再做一次盲选。** 进入「评估与对比 → 八条建模流程对比」，选 SG，切到「逐折」。相对原始光谱加 PLS，SG 的平均误差更低，但只在四折中的两折有所改善。先根据校准集做出选择，再点「锁定流程并揭示」，观察结论在留出批次上是否成立。
+
+<details>
+<summary>查看 SG 与原始光谱逐批对比的截图</summary>
+
+![SG 在两个批次上降低误差，另外两个批次上增加误差](docs/images/compare.png)
+
+</details>
+
+## 从源码运行
+
+下列命令在仓库根目录执行。浏览器端回放预计算记录，运行 Studio 无需编译物理内核，也无需安装 Unity、Blender 或 CUDA。
+
+### 构建 Studio
+
+使用 Node.js 22 和 npm。构建完成后直接打开 `apps/fruitsim_studio/static/index.html`。如需读取 Run，可把部署包的 `runs/` 放到 `apps/fruitsim_studio/` 下，再启动服务。
 
 ```bash
 cd apps/fruitsim_studio
@@ -16,157 +90,39 @@ npm test
 python3 serve.py
 ```
 
-Visit [the local experiment desk](http://127.0.0.1:8080/) or open `static/index.html` offline. The release archive includes the prebuilt page and example Runs. The physical simulation has no measured sugar labels. The separate ML lessons use a synthetic target.
+### 运行 CPU 光学模拟
 
-## Repository map
-
-Start with [`docs/architecture.md`](docs/architecture.md) for the directory responsibilities,
-stable C++ interfaces, current geometry boundary, CLI/ML data flow and the parts that are still
-planned rather than implemented. [`GUIDE.md`](docs/GUIDE.md) contains the full engineering guide and
-[`docs/TECHNICAL_CHAIN.md`](docs/TECHNICAL_CHAIN.md) contains the file-level physical chain.
-
-See the [P1 verification notes](docs/refactor/05-p1-verification.md) for the CPU/ML baseline,
-the physical Run reader, and the unsupported backend combinations.
-
-See the [Run recovery guide](docs/refactor/07-run-recovery.md) for Gateway restarts, event replay,
-and the `repair-status` command.
-
-## Build and test
-
-The I/O library uses OpenSSL Crypto for SHA-256. Install its development headers
-(`libssl-dev` on Debian/Ubuntu or `openssl-devel` on Fedora) before configuring.
+需要 CMake 3.20+、C++17 编译器和 OpenSSL 开发头文件。缺少 nlohmann/json 3.11+ 时，CMake 会下载 3.12.0。
 
 ```bash
-cmake -S . -B build -DFRUITSIM_BUILD_TESTS=ON
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
 cmake --build build --parallel
 ctest --test-dir build --output-on-failure
-```
-
-The first configure downloads pinned nlohmann/json 3.12.0. CUDA and the GUI are off by default.
-
-## Statistical apple shape
-
-`fruitsim_shape` learns a mean radial surface and PCA deformation modes from the 100 aligned apple
-point clouds in Zenodo record 15635995. It produces reproducible closed random meshes through the
-Python and C++ `StatisticalFujiShape` implementations. The source record does not identify cultivar,
-so the requested Fuji label remains explicitly unverified. See
-[`docs/shape-model.md`](docs/shape-model.md) for download, training, sampling,
-license and modelling limitations. The Monte Carlo kernel supports the analytic `LayeredSphere` on
-CPU/CUDA and, via `configs/mesh_pencil_detector.json`, CPU reference transport on a sampled
-statistical triangle mesh; the 3D GUI mesh viewport is still a subsequent stage.
-
-## Run the apple simulation
-
-```bash
-./build/apps/fruitsim_cli/fruitsim_cli validate \
-  --config configs/sphere_pencil.json
-
 ./build/apps/fruitsim_cli/fruitsim_cli run \
-  --config configs/sphere_pencil.json \
-  --output results/sphere_pencil
+  --config configs/sphere_ring_detector.json --backend cpu \
+  --photons 20000 --output results/ring
 ```
 
-Outputs include `summary.csv`, radial `detectors.csv`, instrument `instrument.csv`, generic
-`instrument_regions.csv`, `performance.csv`, optional `absorption_grid.csv`, `trajectories.csv` and
-`manifest.json`. Use `--photons`, `--seed`, `--threads`
-and `--backend` for controlled overrides. Omit `--seed` to use the configured value.
-An explicit `--seed 0` selects zero. Use `validate --config FILE --backend cuda` to
-check feature compatibility without querying a device. CUDA currently rejects
-statistical meshes and detector-only trajectory sampling.
+在 `results/ring/` 查看仪器表 `instrument.csv`、生效配置 `effective_config.json` 和清单 `manifest.json`。CLI 直接导出的目录与实验台读取的标准 Run 结构不同。要从已有 Run 改变光环半径并重新计算，请按[受控实验步骤](apps/fruitsim_studio/README.md#复制草稿和执行)操作。
 
-Each completed run writes `effective_config.json` with the applied overrides and material
-properties. Mesh snapshots include both world-space surfaces. Check its SHA-256 against
-`manifest.json`, then use the snapshot as the CLI input to replay the experiment.
+### 运行 Python 建模示例
+
+在独立的 Python 环境中生成合成数据并训练模型。此示例使用训练配置中的样本与模型组合，课程中的固定案例可按[复验说明](apps/fruitsim_studio/README.md#复验和依赖)单独核算。
 
 ```bash
-./build/apps/fruitsim_cli/fruitsim_cli run --config results/sphere_pencil/effective_config.json --output results/replay
+python3 -m pip install ./python
+fruitsim-ml generate-demo --samples 600 --seed 20260819 \
+  --output data/synthetic/synthetic_golden_delicious_v1.csv
+fruitsim-ml train --config configs/ml_train.json
 ```
 
-Both trajectory tables report final acceptance in `detector_accepted` and the state at the
-recorded event in `detector_accepted_at_event`. Readers of older `detector_rays.csv` files
-should use the new event column to reproduce the previous interpretation.
+### 制作自己的部署包
 
-## Ring illumination and central sensor
+构建 Studio 和 CPU CLI 后，在仓库根目录运行 `python3 scripts/package_studio.py`。脚本在临时目录重新模拟三个 Run，校验登记文件，排除本机请求和执行日志，在 `out/release/` 输出 HTML、ZIP 和 `SHA256SUMS.txt`。GitHub 自动生成的 Source code 压缩包只包含源码。
 
-The instrument demo uses a formal annular source, a two-layer flesh/skin sphere and a coaxial
-circular detector with an aperture and acceptance cone:
+## 文档与许可
 
-```text
-ring illumination -> layered skin/flesh transport -> surface escape
-                  -> detector disk/acceptance filtering -> detected spectrum/path statistics
-```
-
-```bash
-./build/apps/fruitsim_cli/fruitsim_cli run \
-  --config configs/sphere_ring_detector.json \
-  --output results/sphere_ring_detector --photons 20000 --backend cpu
-
-./build/apps/fruitsim_cli/fruitsim_cli scan-ring \
-  --config configs/sphere_ring_detector.json \
-  --ring-radii 1,2,3,5,8,10,12,15 \
-  --output results/ring_radius_scan --photons 10000 --backend cpu
-```
-
-`ring_scan.csv` is long-form in `(ring_radius_mm, wavelength_nm)` for direct `R(lambda, r)` analysis;
-`ring_scan_manifest.json` records the seed, photon count, radii and demo assumptions.
-`detection_efficiency = detected_weight / launched_photons`; detector collection observes escaped
-weight and is never subtracted from R/T/A. Detected penetration/path statistics describe only light
-accepted by this instrument geometry and are not interchangeable with all-photon penetration depth.
-`detected_weight` is split into entry-surface `detected_specular_weight` and post-entry
-`detected_diffuse_weight`. For layered spheres, penetration is the maximum geometric inward depth
-`outer_radius - |point-center|`, maximized over every full path segment rather than only event
-endpoints, and is not a projection on a photon-specific launch axis.
-The CPU mesh path approximates radial depth at nine samples per segment, including both endpoints. Region path means
-are detector-arrival-weighted, with generic per-region output plus skin/flesh compatibility columns.
-All bundled instrument dimensions and optical properties are simulation assumptions, not calibrated
-hardware data.
-
-For reproducible CPU/CUDA throughput measurements, use `configs/bench_ring_detector.json` with
-`--photons 20000`, `100000`, and `1000000`. Each result records wavelength count, total photons,
-elapsed seconds and photons/s in `performance.csv` and `manifest.json`; no device runtime is assumed.
-
-## Read spectra and replay workflows
-
-See the [P4–P5 analysis guide](docs/refactor/06-python-analysis.md) for supported quantities,
-experimental v2 input, label checks, and CARS replay compatibility. Both `visualize-run` and
-`run-workflow` accept `--quantity` and `--tissue`. Physical runs can be plotted without labels.
-
-## Generate data and compare SSC models
-
-Use an environment containing NumPy, pandas, SciPy, scikit-learn and joblib:
-
-```bash
-PYTHONPATH=python python -m fruitsim_ml generate-demo \
-  --output data/synthetic/synthetic_golden_delicious_v1.csv \
-  --samples 600 --seed 20260819
-
-PYTHONPATH=python python -m fruitsim_ml train \
-  --config configs/ml_train.json
-```
-
-Training emits JSONL progress and writes a leaderboard, predictions, split assignments, metrics,
-feature schema and serialized pipelines under `results/ml_train`.
-
-## Optional components
-
-```bash
-cmake -S . -B build-gui -DFRUITSIM_BUILD_GUI=ON
-cmake --build build-gui --parallel
-./build-gui/apps/fruitsim_gui/fruitsim_gui
-
-cmake -S . -B build-cuda \
-  -DFRUITSIM_ENABLE_CUDA=ON
-cmake --build build-cuda --parallel
-ctest --test-dir build-cuda --output-on-failure
-./build-cuda/apps/fruitsim_cli/fruitsim_cli run \
-  --config configs/sphere_ring_detector.json \
-  --output results/ring_sensor_cuda --photons 2000 --backend cuda
-```
-
-The GUI uses pinned Dear ImGui, ImPlot and GLFW sources. The CUDA scalar backend implements the same
-layered-sphere photon lifecycle as the CPU reference, uses bounded batches, float propagation state,
-double tallies and fixed-order host reduction. CUDA tests are skipped when no device is visible.
-
-See [GUIDE.md](docs/GUIDE.md) for startup commands, architecture, assumptions and roadmap. See
-[docs/TECHNICAL_CHAIN.md](docs/TECHNICAL_CHAIN.md) for the current end-to-end chain, source-file
-mapping, implementation details and literature/reference boundaries.
+- [Studio 实验手册](apps/fruitsim_studio/README.md) · [命令行、环半径扫描与 CUDA](docs/cli.md) · [学生快速实验](docs/quickstart.md)
+- [模块边界](docs/architecture.md) · [光学计算链路](docs/TECHNICAL_CHAIN.md) · [统计果形和数据许可](docs/shape-model.md)
+- [Python 分析与 CARS 复算](docs/refactor/06-python-analysis.md) · [Run 数据约定](docs/RUN_CONTRACT.md) · [任务恢复](docs/refactor/07-run-recovery.md)
+- [工程指南](docs/GUIDE.md) · [CPU 与 ML 基线](docs/refactor/05-p1-verification.md) · [MIT 许可证](LICENSE)

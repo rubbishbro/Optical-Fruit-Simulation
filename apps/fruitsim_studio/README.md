@@ -4,7 +4,7 @@
 
 ## 打开实验台
 
-交付包自带 `static/index.html`，可以直接双击。源码检出后请在此目录使用 Node 22、npm 构建。
+从 [GitHub Releases](https://github.com/rubbishbro/Optical-Fruit-Simulation/releases/latest) 下载单文件 HTML，或解压 `Fruitsim-Studio.zip` 并打开 `static/index.html`。ZIP 根目录含只读服务和三个示例 Run。以下开发命令适用于源码检出，在本目录使用 Node 22、npm 构建。
 
 ```sh
 npm ci
@@ -33,7 +33,7 @@ npm test
 
 从此目录运行 `python3 serve.py`，在浏览器访问 `http://127.0.0.1:8080/`。要读取自己的结果目录可用 `python3 serve.py --runs-root /绝对路径/runs`。关闭服务用 Ctrl+C。不要把项目根或 runs 当静态网站根目录。
 
-交付包附带三个入口，源码仓库不跟踪生成的 runs。按「读取 Run」输入编号。
+部署包的 `runs/` 含以下三个样例。源码仓库不跟踪生成的 Run，开发时可以将解压后的 `runs/` 复制到本目录，或通过 `--runs-root` 指定其路径。按「读取 Run」输入编号。
 
 | Run ID | 观察内容 |
 |---|---|
@@ -65,4 +65,4 @@ python3 -m fruitsim_pipeline ring-trial --output-root runs --parent-id traced-05
 - `inputs/sha256.json` 固定教学输入。事件按 x、y、z、权重、区域编号保存。坐标单位为 0.0001 mm，权重单位为 0.000001，区域按内核事件原值保存。事件索引与原表编号一致，读取时逐条检查连续性。
 - `npm test` 会从 HTML 反查全部内置记录，并运行错位和边界测试。浏览器脚本为 `navigation-test.cjs`、`browser.cjs`、`cases.cjs`、`ml-test.cjs`、`soak.cjs`、`run-test.cjs`、`continuity-test.cjs`。需要可解析的 Playwright 和 `/usr/bin/google-chrome`（也可设置 `CHROME_BIN`），最后两个按顺序运行，还需要随包样例及空闲本机端口 18763。
 - 核算 ML 时安装项目 python/pyproject.toml 对应依赖。在此目录执行 `python3 -O ml/check_folds.py` 和 `python3 -O ml/replay.py`。公开的 v3 样例将本机运行目录缩写为相对目录 `math`，保留计算数据。复算会核对 v3 记录、折内 CARS 和离线预测，保留 PCA 分支。固定案例使用 120 × 51 数据。不同运行库可能有末位误差，不自动更新已锁定的输入摘要。此次复算使用 NumPy 2.4.4、SciPy 1.17.1、scikit-learn 1.8.0。
-- 在上述 PYTHONPATH 和构建目录下，`python3 seeds.py` 可核对随包的三对物理 Run，`python3 cancel.py` 在临时目录中测试真实 Ctrl+C 取消。测试脚本不会修改父实验。
+- 在上述 PYTHONPATH 和构建目录下，`python3 seeds.py` 会在已有 `traced-05` 和 `trial-08` 的基础上补算另外两对种子并核对三对物理 Run，`python3 cancel.py` 在临时目录中测试真实 Ctrl+C 取消。测试脚本不会修改父实验。
